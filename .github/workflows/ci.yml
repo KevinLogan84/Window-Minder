@@ -39,5 +39,8 @@ jobs:
       - name: Reject self inside assumeIsolated
         run: sh scripts/check-assume-isolated.sh
 
+      - name: Reject uncast kAX attribute constants
+        run: sh scripts/check-ax-cfstring.sh
+
       - name: Run SwiftPM tests and Linux typecheck
         run: swift test
