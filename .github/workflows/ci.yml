@@ -36,5 +36,8 @@ jobs:
       - name: Reject real display identities
         run: sh scripts/check-display-identities.sh
 
+      - name: Reject self inside assumeIsolated
+        run: sh scripts/check-assume-isolated.sh
+
       - name: Run SwiftPM tests and Linux typecheck
         run: swift test
