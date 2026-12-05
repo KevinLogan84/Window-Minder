@@ -157,17 +157,17 @@ final class DisplayConfigKeyTests: XCTestCase {
             name: "Built-in Retina Display"
         )
         let external = display(
-            uuid: "LU28R55",
+            uuid: "desk-monitor",
             x: -2560,
             y: -229,
             width: 2560,
             height: 1440,
             pixelsWide: 3840,
             pixelsHigh: 2160,
-            name: "LU28R55"
+            name: "desk-monitor"
         )
         let renamed = display(
-            uuid: "LU28R55",
+            uuid: "desk-monitor",
             x: -2560,
             y: -229,
             width: 2560,
@@ -177,14 +177,14 @@ final class DisplayConfigKeyTests: XCTestCase {
             name: "Samsung"
         )
         let scaled = display(
-            uuid: "LU28R55",
+            uuid: "desk-monitor",
             x: -1920,
             y: -49,
             width: 1920,
             height: 1080,
             pixelsWide: 3840,
             pixelsHigh: 2160,
-            name: "LU28R55"
+            name: "desk-monitor"
         )
         let clamshell = DisplayConfiguration(displays: [external])
         let desk = DisplayConfiguration(displays: [builtIn, external])

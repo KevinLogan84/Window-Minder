@@ -153,7 +153,7 @@ final class LayoutStoreTests: XCTestCase {
             frame: WMRect(x: -2560, y: -229, width: 2560, height: 1440),
             pixelWidth: 3840,
             pixelHeight: 2160,
-            name: "LU28R55"
+            name: "Desk Monitor"
         )
         let legacy = SavedLayout(
             version: SavedLayout.currentVersion,
@@ -179,7 +179,7 @@ final class LayoutStoreTests: XCTestCase {
             frame: WMRect(x: 1, y: -2, width: 2560, height: 1440),
             pixelWidth: 3840,
             pixelHeight: 2160,
-            name: "LU28R55",
+            name: "Desk Monitor",
             vendorID: 4268,
             productID: 16823,
             serialNumber: 99
