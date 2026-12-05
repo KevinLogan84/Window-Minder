@@ -42,5 +42,8 @@ jobs:
       - name: Reject uncast kAX attribute constants
         run: sh scripts/check-ax-cfstring.sh
 
+      - name: Reject status-item accessibilityLabel assignment
+        run: sh scripts/check-status-accessibility-label.sh
+
       - name: Run SwiftPM tests and Linux typecheck
         run: swift test
