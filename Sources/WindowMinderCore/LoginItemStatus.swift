@@ -65,6 +65,27 @@ public enum LoginItemPresentation {
         }
         return base + " Move Window Minder into /Applications or ~/Applications and try again."
     }
+
+    /// After a fresh status read, drop a sentence that no longer matches.
+    /// The approval line follows the current state. A registration-failure
+    /// line stays only while Launch at Login is still off.
+    public static func messageAfterRefresh(previous: String?, state: LoginItemState) -> String? {
+        if let current = message(for: state) {
+            return current
+        }
+        if previous == message(for: .requiresApproval) {
+            return nil
+        }
+        if state == .enabled {
+            return nil
+        }
+        if let previous, previous.hasPrefix(registrationFailurePrefix) {
+            return previous
+        }
+        return nil
+    }
+
+    public static let registrationFailurePrefix = "Launch at Login could not be updated."
 }
 
 /// Locations `SMAppService` can register from. Both the system Applications folder

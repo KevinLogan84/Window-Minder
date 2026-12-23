@@ -14,7 +14,10 @@ final class HotkeyCenter {
     private static weak var shared: HotkeyCenter?
     private let signature = OSType(0x576D6E64) // 'Wmnd'
 
-    func register(store: StoredHotkey, restore: StoredHotkey) {
+    /// Installs `store` and `restore`. A cleared shortcut is left unregistered.
+    /// Returns an error string when Carbon rejects a registration.
+    @discardableResult
+    func register(store: StoredHotkey, restore: StoredHotkey) -> String? {
         Self.shared = self
         unregisterKeys()
         var problems: [String] = []
@@ -29,6 +32,7 @@ final class HotkeyCenter {
             problems.append("Could not register the Restore Windows shortcut (OSStatus \(status)).")
         }
         registrationError = problems.isEmpty ? nil : problems.joined(separator: " ")
+        return registrationError
     }
 
     static func dispatch(id: UInt32) {
@@ -58,6 +62,9 @@ final class HotkeyCenter {
     }
 
     private func registerOne(_ hotkey: StoredHotkey, id: UInt32) -> OSStatus? {
+        if hotkey.isCleared {
+            return nil
+        }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
             hotkey.keyCode,

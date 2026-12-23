@@ -30,6 +30,14 @@
 		D5F9B2C36E7041A8B4C9D1E2 /* MenuStatusLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4E8A1B25D6F4097A3B8C0D1 /* MenuStatusLine.swift */; };
 		4B7E1C90D6A24F38B5C0E1A7 /* WindowOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91C4E70B2D84F16C3A5E8D1 /* WindowOperation.swift */; };
 		A9B2D4F63C5E7182A3B4C5D6 /* SettingsWindowPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8A1C3E52B4D607192A3B4C5 /* SettingsWindowPlanner.swift */; };
+		A11B22C33D44E55F66778899 /* HotkeyPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B22C33D44E55F66778801 /* HotkeyPolicy.swift */; };
+		A11B22C33D44E55F6677889A /* HotkeyPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B22C33D44E55F66778801 /* HotkeyPolicy.swift */; };
+		B11C22D33E44F55A66778899 /* MenuBarPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11C22D33E44F55A66778801 /* MenuBarPresentation.swift */; };
+		B11C22D33E44F55A6677889A /* MenuBarPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11C22D33E44F55A66778801 /* MenuBarPresentation.swift */; };
+		C11D22E33F44A55B66778899 /* IgnoreFrontmost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11D22E33F44A55B66778801 /* IgnoreFrontmost.swift */; };
+		C11D22E33F44A55B6677889A /* IgnoreFrontmost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11D22E33F44A55B66778801 /* IgnoreFrontmost.swift */; };
+		D11E22F33A44B55C66778899 /* HotkeyPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11E22F33A44B55C66778801 /* HotkeyPolicyTests.swift */; };
+		E11F22A33B44C55D66778899 /* MenuShortcutFixesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11F22A33B44C55D66778801 /* MenuShortcutFixesTests.swift */; };
 		B0C3E5A74D6F8293B4C5D6E7 /* SettingsWindowPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8A1C3E52B4D607192A3B4C5 /* SettingsWindowPlanner.swift */; };
 		D2E5A7C96F81A4B5D6E7F809 /* SettingsWindowPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1D4F6B85E7093A4C5D6E7F8 /* SettingsWindowPlannerTests.swift */; };
 		F4A7C9E18B03C6D7F8091A2B /* SettingsWindowPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3F6B8D07A92B5C6E7F8091A /* SettingsWindowPresenter.swift */; };
@@ -83,6 +91,11 @@
 		8B4D1F6A2C904E73B5A8D1C6 /* AppStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStatusTests.swift; sourceTree = "<group>"; };
 		A91C4E70B2D84F16C3A5E8D1 /* WindowOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowOperation.swift; sourceTree = "<group>"; };
 		F8A1C3E52B4D607192A3B4C5 /* SettingsWindowPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowPlanner.swift; sourceTree = "<group>"; };
+		A11B22C33D44E55F66778801 /* HotkeyPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyPolicy.swift; sourceTree = "<group>"; };
+		B11C22D33E44F55A66778801 /* MenuBarPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPresentation.swift; sourceTree = "<group>"; };
+		C11D22E33F44A55B66778801 /* IgnoreFrontmost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IgnoreFrontmost.swift; sourceTree = "<group>"; };
+		D11E22F33A44B55C66778801 /* HotkeyPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyPolicyTests.swift; sourceTree = "<group>"; };
+		E11F22A33B44C55D66778801 /* MenuShortcutFixesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuShortcutFixesTests.swift; sourceTree = "<group>"; };
 		C1D4F6B85E7093A4C5D6E7F8 /* SettingsWindowPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowPlannerTests.swift; sourceTree = "<group>"; };
 		E3F6B8D07A92B5C6E7F8091A /* SettingsWindowPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowPresenter.swift; sourceTree = "<group>"; };
 		2F8A6C14D9E04B73A1C5E7D2 /* WindowOperationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowOperationTests.swift; sourceTree = "<group>"; };
@@ -164,6 +177,9 @@
 				3D8B5E21A0C74F96B2E1D4A8 /* LoginItemStatus.swift */,
 				C4E8A1B25D6F4097A3B8C0D1 /* MenuStatusLine.swift */,
 				F8A1C3E52B4D607192A3B4C5 /* SettingsWindowPlanner.swift */,
+				A11B22C33D44E55F66778801 /* HotkeyPolicy.swift */,
+				B11C22D33E44F55A66778801 /* MenuBarPresentation.swift */,
+				C11D22E33F44A55B66778801 /* IgnoreFrontmost.swift */,
 				A91C4E70B2D84F16C3A5E8D1 /* WindowOperation.swift */,
 			);
 			path = WindowMinderCore;
@@ -190,6 +206,8 @@
 				5C75633071EC6AF705543D7D /* WindowMatcherTests.swift */,
 				8B4D1F6A2C904E73B5A8D1C6 /* AppStatusTests.swift */,
 				2F8A6C14D9E04B73A1C5E7D2 /* WindowOperationTests.swift */,
+				D11E22F33A44B55C66778801 /* HotkeyPolicyTests.swift */,
+				E11F22A33B44C55D66778801 /* MenuShortcutFixesTests.swift */,
 			);
 			path = WindowMinderCoreTests;
 			sourceTree = "<group>";
@@ -256,6 +274,9 @@
 				CDBCBCB8F8EEE5B5CB8B040F /* StatusMenuController.swift in Sources */,
 				F4A7C9E18B03C6D7F8091A2B /* SettingsWindowPresenter.swift in Sources */,
 				A9B2D4F63C5E7182A3B4C5D6 /* SettingsWindowPlanner.swift in Sources */,
+				A11B22C33D44E55F66778899 /* HotkeyPolicy.swift in Sources */,
+				B11C22D33E44F55A66778899 /* MenuBarPresentation.swift in Sources */,
+				C11D22E33F44A55B66778899 /* IgnoreFrontmost.swift in Sources */,
 				A029FA2C7A955768257E12F1 /* PreferencesView.swift in Sources */,
 				DCB3B76810F7AB489F315FEE /* ShortcutRecorder.swift in Sources */,
 				AFDC5AF201CA1552FCED17EE /* WindowMinderApp.swift in Sources */,
@@ -288,6 +309,11 @@
 				50A9E3C7B1D64F28C0E5A3D9 /* LoginItemStatus.swift in Sources */,
 				E6A0C3D47F8152B9C5D0E2F3 /* MenuStatusLine.swift in Sources */,
 				B0C3E5A74D6F8293B4C5D6E7 /* SettingsWindowPlanner.swift in Sources */,
+				A11B22C33D44E55F6677889A /* HotkeyPolicy.swift in Sources */,
+				B11C22D33E44F55A6677889A /* MenuBarPresentation.swift in Sources */,
+				C11D22E33F44A55B6677889A /* IgnoreFrontmost.swift in Sources */,
+				D11E22F33A44B55C66778899 /* HotkeyPolicyTests.swift in Sources */,
+				E11F22A33B44C55D66778899 /* MenuShortcutFixesTests.swift in Sources */,
 				D2E5A7C96F81A4B5D6E7F809 /* SettingsWindowPlannerTests.swift in Sources */,
 				F27C0E5A9B184D36C4A7E1B2 /* AppStatusTests.swift in Sources */,
 				E6D02A48C1B74F95A3E8D6C0 /* WindowOperation.swift in Sources */,

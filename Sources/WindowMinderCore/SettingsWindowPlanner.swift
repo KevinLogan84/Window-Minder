@@ -72,4 +72,13 @@ public enum SettingsWindowPlanner {
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return Self.settingsTitles.contains(title)
     }
+
+    /// The Settings window that should come forward. A closed leftover is never
+    /// chosen, even when it is the only Settings window still in the list.
+    public static func indexOfWindowToOrderFront(in windows: [SettingsWindowCandidate]) -> Int? {
+        if let index = windows.firstIndex(where: { isSettingsWindow($0) && $0.isVisible }) {
+            return index
+        }
+        return windows.firstIndex(where: { isSettingsWindow($0) && $0.isMiniaturized })
+    }
 }

@@ -10,21 +10,31 @@ struct PreferencesView: View {
 
         Form {
             Section {
-                ShortcutRecorder(title: "Store Windows", hotkey: $model.storeHotkey)
-                    .frame(minHeight: rowHeight)
-                ShortcutRecorder(title: "Restore Windows", hotkey: $model.restoreHotkey)
-                    .frame(minHeight: rowHeight)
+                shortcutRow(
+                    title: "Store Windows",
+                    hotkey: $model.storeHotkey,
+                    otherHotkey: model.restoreHotkey,
+                    clearLabel: "Clear Store Windows shortcut",
+                    clear: { model.clearStoreHotkey() }
+                )
+                shortcutRow(
+                    title: "Restore Windows",
+                    hotkey: $model.restoreHotkey,
+                    otherHotkey: model.storeHotkey,
+                    clearLabel: "Clear Restore Windows shortcut",
+                    clear: { model.clearRestoreHotkey() }
+                )
                 if let hotkeyMessage = model.hotkeyMessage {
                     Text(hotkeyMessage)
                         .font(.callout)
                         .foregroundStyle(Color(nsColor: .systemRed))
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("Shortcut registration failed. \(hotkeyMessage)")
+                        .accessibilityLabel("Shortcut problem. \(hotkeyMessage)")
                 }
             } header: {
                 Text("Shortcuts")
             } footer: {
-                Text("Shortcuts work while another app is focused. The defaults are Control-Option-Command-S to store and Control-Option-Command-R to restore.")
+                Text("Shortcuts work while another app is focused. They need Control, Option, or Command, and they cannot be a standard app shortcut such as Command-S. Delete or Clear removes a shortcut. The defaults are Control-Option-Command-S to store and Control-Option-Command-R to restore.")
                     .font(.callout)
             }
 
@@ -71,6 +81,18 @@ struct PreferencesView: View {
                     model.ignoreFrontmost()
                 }
                 .accessibilityHint("Adds the frontmost application to the ignored list.")
+                if let ignoreMessage = model.ignoreMessage, !ignoreMessage.isEmpty {
+                    Text(ignoreMessage)
+                        .font(.callout)
+                        .foregroundStyle(
+                            ignoreMessage == IgnoreFrontmost.noAppMessage
+                                || ignoreMessage == IgnoreFrontmost.cannotIgnoreSelfMessage
+                                ? Color(nsColor: .systemRed)
+                                : Color.secondary
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(ignoreMessage)
+                }
             } header: {
                 Text("Ignored Apps")
             }
@@ -86,6 +108,28 @@ struct PreferencesView: View {
         .frame(minWidth: 520, minHeight: 480)
         .padding(8)
         .background(SettingsWindowTitleEnforcer())
+    }
+
+    private func shortcutRow(
+        title: String,
+        hotkey: Binding<StoredHotkey>,
+        otherHotkey: StoredHotkey,
+        clearLabel: String,
+        clear: @escaping () -> Void
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ShortcutRecorder(
+                title: title,
+                hotkey: hotkey,
+                otherHotkey: otherHotkey,
+                onClear: clear
+            )
+            .frame(minHeight: rowHeight)
+            Button("Clear", action: clear)
+                .disabled(hotkey.wrappedValue.isCleared)
+                .accessibilityLabel(clearLabel)
+                .accessibilityHint("Removes this shortcut so the action runs only from the menu.")
+        }
     }
 }
 
