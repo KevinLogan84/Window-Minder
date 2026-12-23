@@ -114,6 +114,10 @@ public enum WindowMatcher {
             // unmatched on both sides. A single leftover window keeps the index
             // fallback so a closed window is not paired with a newly opened one.
             let pairByFrame = stillUnmatched.count >= 2 && unusedAtFallback.count >= 2
+            // Restore must still move a renamed window whose live frame is far from
+            // the saved frame. Only refuse an unrelated leftover after this app
+            // already matched another saved window.
+            let appAlreadyMatched = matches.contains { $0.saved.bundleIdentifier == bundleID }
             for savedIndex in stillUnmatched {
                 let record = savedWindows[savedIndex]
                 let unused = liveIndexes.filter { !usedLive.contains($0) }
@@ -128,7 +132,9 @@ public enum WindowMatcher {
                 } else {
                     let candidates = unused
                         .filter { liveWindows[$0].windowIndex == record.windowIndex }
-                        .filter { indexFallbackAllowed(saved: record, live: liveWindows[$0]) }
+                        .filter { live in
+                            !appAlreadyMatched || titlesAreRelated(record.windowTitle, liveWindows[live].windowTitle)
+                        }
                         .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
                     guard let fallback = candidates.first else { continue }
                     liveIndex = fallback
@@ -179,26 +185,14 @@ public enum WindowMatcher {
         return dx * dx + dy * dy
     }
 
-    /// Index fallback may update a renamed window. It must not let a leftover
-    /// saved record claim a new window whose title and frame are both unrelated.
-    private static func indexFallbackAllowed(saved: WindowRecord, live: WindowRecord) -> Bool {
-        if titlesAreRelated(saved.windowTitle, live.windowTitle) { return true }
-        return framesAreNear(saved.frame, live.frame)
-    }
-
+    /// A leftover saved record may follow a renamed window. It must not claim a
+    /// new window whose title is unrelated after this app already matched.
     private static func titlesAreRelated(_ saved: String, _ live: String) -> Bool {
         if saved == live { return true }
         if saved.isEmpty || live.isEmpty { return true }
         if live.hasPrefix(saved) || saved.hasPrefix(live) { return true }
         if live.contains(saved) || saved.contains(live) { return true }
         return false
-    }
-
-    private static func framesAreNear(_ saved: WMRect, _ live: WMRect, tolerance: Double = 80) -> Bool {
-        abs(saved.x - live.x) <= tolerance
-            && abs(saved.y - live.y) <= tolerance
-            && abs(saved.width - live.width) <= tolerance
-            && abs(saved.height - live.height) <= tolerance
     }
 }
 

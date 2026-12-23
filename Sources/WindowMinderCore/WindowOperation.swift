@@ -426,9 +426,9 @@ public enum LayoutWindowMerge {
     /// unused index so the live window keeps `windowIndex` ownership.
     ///
     /// Windows of an app that is not running stay. Windows of a timed-out app
-    /// stay. For a running readable app, unmatched saved windows stay only up to
-    /// the number of extra windows the window server still reports. Closed
-    /// windows of that app are dropped, so snapshots cannot pile them up.
+    /// stay. A running app that returned no windows keeps its saved records.
+    /// After the app returns at least one readable window, unmatched saved
+    /// windows stay only up to the extra windows the window server still reports.
     public static func keepingClosed(
         saved: [WindowRecord],
         captured: [WindowRecord],
@@ -443,6 +443,10 @@ public enum LayoutWindowMerge {
             usedIndexesByBundle[record.bundleIdentifier, default: []].insert(record.windowIndex)
         }
         let capturedBundles = Set(captured.map(\.bundleIdentifier).filter { !$0.isEmpty })
+        var capturedCountByBundle: [String: Int] = [:]
+        for record in captured where !record.bundleIdentifier.isEmpty {
+            capturedCountByBundle[record.bundleIdentifier, default: 0] += 1
+        }
         let running = runningBundleIdentifiers ?? capturedBundles
         var keptAllowance = unseenWindowCountByBundle
         var kept: [WindowRecord] = []
@@ -457,7 +461,11 @@ public enum LayoutWindowMerge {
             let bundle = record.bundleIdentifier
             let timedOut = unreadBundleIdentifiers.contains(bundle)
             let appRunning = running.contains(bundle)
-            if appRunning && !timedOut {
+            let capturedCount = capturedCountByBundle[bundle, default: 0]
+            // A running app that returned no windows may be closed, launching, or
+            // between documents. That cannot grow the layout, so keep the records.
+            // Prune only after the app returned at least one readable window.
+            if appRunning && !timedOut && capturedCount > 0 {
                 let allowance = keptAllowance[bundle, default: 0]
                 guard allowance > 0 else { continue }
                 keptAllowance[bundle] = allowance - 1

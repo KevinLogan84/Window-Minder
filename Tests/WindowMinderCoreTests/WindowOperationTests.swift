@@ -741,6 +741,33 @@ final class WindowOperationTests: XCTestCase {
         XCTAssertTrue(retry.isEmpty, "retry claimed \(retry.map { $0.live.windowTitle })")
     }
 
+    func testRunningAppWithNoCapturedWindowsKeepsSavedWindows() {
+        let saved = [
+            record("com.apple.mail", "Inbox", 0, x: 40),
+            record("com.apple.finder", "Documents", 0, x: 200),
+        ]
+        let captured = [
+            record("com.apple.finder", "Documents", 0, x: 210),
+        ]
+        let stored = LayoutOverwrite.prepareStore(
+            existing: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.apple.mail", "com.apple.finder"],
+            unseenWindowCountByBundle: ["com.apple.mail": 0, "com.apple.finder": 0]
+        )
+        XCTAssertEqual(stored.windows.first { $0.bundleIdentifier == "com.apple.mail" }?.windowTitle, "Inbox")
+        XCTAssertEqual(stored.keptWindowCount, 1)
+
+        let snapshot = SnapshotMerge.merging(
+            saved: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.apple.mail", "com.apple.finder"],
+            unseenWindowCountByBundle: ["com.apple.mail": 0, "com.apple.finder": 0]
+        )
+        XCTAssertEqual(snapshot.first { $0.bundleIdentifier == "com.apple.mail" }?.windowTitle, "Inbox")
+        XCTAssertEqual(snapshot.count, 2)
+    }
+
     func testTwoWindowTitleChurnDoesNotGrowTheSnapshot() {
         var snapshot = [
             record("com.apple.Safari", "Inbox", 0, x: 40),
