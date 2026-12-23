@@ -58,6 +58,33 @@ final class SettingsWindowPlannerTests: XCTestCase {
             ]),
             .openNew
         )
+        XCTAssertNil(SettingsWindowPlanner.indexOfWindowToOrderFront(in: [closed]))
+        XCTAssertNil(
+            SettingsWindowPlanner.indexOfWindowToOrderFront(in: [
+                closed,
+                candidate(title: "Preferences", isVisible: false),
+            ])
+        )
+    }
+
+    func testOrderFrontPicksAVisibleOrMinimizedSettingsWindow() {
+        let closed = candidate(
+            identifier: "com_apple_SwiftUI_Settings_window",
+            title: "Settings",
+            isVisible: false
+        )
+        let visible = candidate(title: "Settings", isVisible: true)
+        let minimized = candidate(
+            identifier: "com.apple.SwiftUI.Settings",
+            title: "Settings",
+            isMiniaturized: true
+        )
+        let host = candidate(title: "Settings", isVisible: true, isActionHost: true)
+        XCTAssertEqual(SettingsWindowPlanner.indexOfWindowToOrderFront(in: [closed, visible]), 1)
+        XCTAssertEqual(SettingsWindowPlanner.indexOfWindowToOrderFront(in: [closed, minimized]), 1)
+        XCTAssertEqual(SettingsWindowPlanner.indexOfWindowToOrderFront(in: [host, visible]), 1)
+        XCTAssertNil(SettingsWindowPlanner.indexOfWindowToOrderFront(in: [host, closed]))
+        XCTAssertNil(SettingsWindowPlanner.indexOfWindowToOrderFront(in: []))
     }
 
     func testActionHostIsNeverTheSettingsWindow() {

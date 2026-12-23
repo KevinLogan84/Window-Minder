@@ -13,6 +13,21 @@ enum AccessibilityClientError: LocalizedError {
     }
 }
 
+/// Inputs for a live Accessibility trust probe. Built on the main thread.
+struct AccessibilityProbeInput: Sendable {
+    var processTrusted: Bool
+    var pids: [pid_t]
+    var frontmostPID: pid_t?
+}
+
+/// Result of the live window copies. Produced off the main thread.
+struct AccessibilityProbeResult: Sendable {
+    var probeError: Int32
+    var onscreenAppsWithWindows: Int
+    var axWindowCount: Int
+    var axReadFailed: Bool
+}
+
 /// Trust prompts and the list of apps worth scanning. Window reads run in `AXWindowWork`.
 @MainActor
 final class AccessibilityClient {
@@ -48,48 +63,27 @@ final class AccessibilityClient {
     /// Apps that already have on-screen windows must return those windows.
     /// An empty or failed read is not trusted, even when the cache says true.
     func currentTrust(source: AccessibilityTrustCheckSource) -> Bool {
-        let processTrusted = AXIsProcessTrusted()
-        let probe = liveWindowProbe()
-        let line = AccessibilityTrustDecision.logLine(
-            source: source,
-            processTrusted: processTrusted,
-            probeError: probe.probeError
-        )
-        trustLogger.info("\(line, privacy: .public)")
-        let effective = AccessibilityTrustDecision.isEffective(
-            processTrusted: processTrusted,
-            probeError: probe.probeError,
-            onscreenAppsWithWindows: probe.onscreenAppsWithWindows,
-            axWindowCount: probe.axWindowCount,
-            axReadFailed: probe.axReadFailed
-        )
-        let readFailed = probe.axReadFailed ? "true" : "false"
-        let effectiveText = effective ? "true" : "false"
-        trustLogger.info(
-            "Window probe source=\(source.rawValue, privacy: .public) onscreenApps=\(probe.onscreenAppsWithWindows, privacy: .public) axWindows=\(probe.axWindowCount, privacy: .public) axReadFailed=\(readFailed, privacy: .public) effective=\(effectiveText, privacy: .public)"
-        )
-        trusted = effective
-        return trusted
+        let input = makeProbeInput()
+        let probe = Self.executeProbe(input)
+        return applyProbe(source: source, input: input, probe: probe)
     }
 
-    var isTrusted: Bool {
-        trusted
+    /// Snapshot of the process flag and the apps worth probing. Gathered on the
+    /// main thread so the Accessibility copies can run elsewhere.
+    func makeProbeInput() -> AccessibilityProbeInput {
+        AccessibilityProbeInput(
+            processTrusted: AXIsProcessTrusted(),
+            pids: onscreenRegularAppPIDs(),
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+        )
     }
 
-    private struct WindowProbe {
-        var probeError: Int32
-        var onscreenAppsWithWindows: Int
-        var axWindowCount: Int
-        var axReadFailed: Bool
-    }
-
-    /// On-screen regular apps are read with `kAXWindowsAttribute`.
-    /// No such apps falls back to the system-wide attribute probe.
-    private func liveWindowProbe() -> WindowProbe {
-        let pids = onscreenRegularAppPIDs()
+    /// Live Accessibility copies. Safe to call off the main thread.
+    nonisolated static func executeProbe(_ input: AccessibilityProbeInput) -> AccessibilityProbeResult {
+        let pids = input.pids
         guard !pids.isEmpty else {
-            return WindowProbe(
-                probeError: liveProbeError(),
+            return AccessibilityProbeResult(
+                probeError: liveProbeError(frontmostPID: input.frontmostPID),
                 onscreenAppsWithWindows: 0,
                 axWindowCount: 0,
                 axReadFailed: false
@@ -105,7 +99,7 @@ final class AccessibilityClient {
                 trustLogger.error(
                     "AX windows probe apiDisabled pid=\(pid, privacy: .public)"
                 )
-                return WindowProbe(
+                return AccessibilityProbeResult(
                     probeError: error,
                     onscreenAppsWithWindows: pids.count,
                     axWindowCount: 0,
@@ -141,13 +135,45 @@ final class AccessibilityClient {
         } else {
             probeError = AccessibilityAPIErrorCode.cannotComplete
         }
-        return WindowProbe(
+        return AccessibilityProbeResult(
             probeError: probeError,
             onscreenAppsWithWindows: pids.count,
             axWindowCount: windows,
             axReadFailed: hardError != nil && windows == 0
         )
     }
+
+    func applyProbe(
+        source: AccessibilityTrustCheckSource,
+        input: AccessibilityProbeInput,
+        probe: AccessibilityProbeResult
+    ) -> Bool {
+        let line = AccessibilityTrustDecision.logLine(
+            source: source,
+            processTrusted: input.processTrusted,
+            probeError: probe.probeError
+        )
+        trustLogger.info("\(line, privacy: .public)")
+        let effective = AccessibilityTrustDecision.isEffective(
+            processTrusted: input.processTrusted,
+            probeError: probe.probeError,
+            onscreenAppsWithWindows: probe.onscreenAppsWithWindows,
+            axWindowCount: probe.axWindowCount,
+            axReadFailed: probe.axReadFailed
+        )
+        let readFailed = probe.axReadFailed ? "true" : "false"
+        let effectiveText = effective ? "true" : "false"
+        trustLogger.info(
+            "Window probe source=\(source.rawValue, privacy: .public) onscreenApps=\(probe.onscreenAppsWithWindows, privacy: .public) axWindows=\(probe.axWindowCount, privacy: .public) axReadFailed=\(readFailed, privacy: .public) effective=\(effectiveText, privacy: .public)"
+        )
+        trusted = effective
+        return trusted
+    }
+
+    var isTrusted: Bool {
+        trusted
+    }
+
 
     /// Regular apps, other than Window Minder, that own an on-screen layer-0 window.
     /// The frontmost app is first so a working grant returns on the first read.
@@ -207,7 +233,7 @@ final class AccessibilityClient {
         return bundle == WindowMinderIdentity.bundleIdentifier || bundle == Bundle.main.bundleIdentifier
     }
 
-    private func copyWindowCount(_ element: AXUIElement) -> (error: Int32, count: Int) {
+    nonisolated private static func copyWindowCount(_ element: AXUIElement) -> (error: Int32, count: Int) {
         AXUIElementSetMessagingTimeout(element, Float(AccessibilityTrustPolling.probeTimeout))
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
@@ -226,24 +252,17 @@ final class AccessibilityClient {
     /// System-wide focused application, then the frontmost app's windows if that
     /// copy is API-disabled. API-disabled fails immediately; the timeout only
     /// bounds a trusted-but-unresponsive call.
-    private func liveProbeError() -> Int32 {
+    nonisolated private static func liveProbeError(frontmostPID: pid_t?) -> Int32 {
         // These kAX constants are String in Swift. Cast both to CFString the same way.
         var errors = [copyAttributeError(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString)]
         if errors[0] == AccessibilityAPIErrorCode.apiDisabled,
-           let application = frontmostApplicationElement() {
-            errors.append(copyAttributeError(application, kAXWindowsAttribute as CFString))
+           let frontmostPID, frontmostPID > 0 {
+            errors.append(copyAttributeError(AXUIElementCreateApplication(frontmostPID), kAXWindowsAttribute as CFString))
         }
         return AccessibilityTrustDecision.preferredProbeError(errors)
     }
 
-    private func frontmostApplicationElement() -> AXUIElement? {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier > 0 else {
-            return nil
-        }
-        return AXUIElementCreateApplication(app.processIdentifier)
-    }
-
-    private func copyAttributeError(_ element: AXUIElement, _ name: CFString) -> Int32 {
+    nonisolated private static func copyAttributeError(_ element: AXUIElement, _ name: CFString) -> Int32 {
         AXUIElementSetMessagingTimeout(element, Float(AccessibilityTrustPolling.probeTimeout))
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, name, &value)

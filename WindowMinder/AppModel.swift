@@ -18,8 +18,13 @@ final class AppModel {
     private var externalFrontmostBundleID: String?
     private var frontmostObserver: NSObjectProtocol?
     private var trustPollTimer: Timer?
+    private var trustProbeInFlight = false
+    private var pendingTrustSource: AccessibilityTrustCheckSource?
     private var notificationRecheckGeneration = 0
     private var lastActivationCheckUptime: TimeInterval = -1
+    private var suppressHotkeyObservation = false
+    private var registeredStoreHotkey = StoredHotkey.storeWindows
+    private var registeredRestoreHotkey = StoredHotkey.restoreWindows
     private let accessibilityChanges = AccessibilityChangeObserver()
     private static weak var trustRefreshTarget: AppModel?
     var onAccessibilityTrustChange: (@MainActor () -> Void)?
@@ -46,15 +51,13 @@ final class AppModel {
 
     var storeHotkey: StoredHotkey {
         didSet {
-            persist(storeHotkey, codeKey: Keys.storeHotkeyKeyCode, modifierKey: Keys.storeHotkeyModifiers)
-            registerHotkeys()
+            handleHotkeyChange(slot: .store, previous: oldValue)
         }
     }
 
     var restoreHotkey: StoredHotkey {
         didSet {
-            persist(restoreHotkey, codeKey: Keys.restoreHotkeyKeyCode, modifierKey: Keys.restoreHotkeyModifiers)
-            registerHotkeys()
+            handleHotkeyChange(slot: .restore, previous: oldValue)
         }
     }
 
@@ -70,6 +73,7 @@ final class AppModel {
     var loginState: LoginItemState = .notRegistered
     var loginMessage: String?
     var hotkeyMessage: String?
+    var ignoreMessage: String?
     var statusMessage: String?
 
     init(defaults: UserDefaults = .standard) {
@@ -78,8 +82,22 @@ final class AppModel {
         autoRestore = defaults.bool(forKey: Keys.autoRestore)
         saveBeforeDisplayChange = defaults.bool(forKey: Keys.saveBeforeDisplayChange)
         periodicAutoSave = defaults.bool(forKey: Keys.periodicAutoSave)
-        storeHotkey = Self.hotkey(defaults, codeKey: Keys.storeHotkeyKeyCode, modifierKey: Keys.storeHotkeyModifiers)
-        restoreHotkey = Self.hotkey(defaults, codeKey: Keys.restoreHotkeyKeyCode, modifierKey: Keys.restoreHotkeyModifiers)
+        let loadedStore = Self.hotkey(
+            defaults,
+            codeKey: Keys.storeHotkeyKeyCode,
+            modifierKey: Keys.storeHotkeyModifiers,
+            clearedKey: Keys.storeHotkeyCleared
+        )
+        let loadedRestore = Self.hotkey(
+            defaults,
+            codeKey: Keys.restoreHotkeyKeyCode,
+            modifierKey: Keys.restoreHotkeyModifiers,
+            clearedKey: Keys.restoreHotkeyCleared
+        )
+        storeHotkey = loadedStore
+        restoreHotkey = loadedRestore
+        registeredStoreHotkey = loadedStore
+        registeredRestoreHotkey = loadedRestore
         ignoredBundleIDs = Array(Set(defaults.stringArray(forKey: Keys.ignoredBundleIDs) ?? [])).sorted()
         Self.trustRefreshTarget = self
     }
@@ -160,6 +178,7 @@ final class AppModel {
         if loginState != state {
             loginState = state
         }
+        loginMessage = LoginItemPresentation.messageAfterRefresh(previous: loginMessage, state: state)
         reloadLayouts()
     }
 
@@ -177,7 +196,38 @@ final class AppModel {
             }
             lastActivationCheckUptime = now
         }
-        let trusted = accessibility.currentTrust(source: source)
+        if AccessibilityTrustPolling.runsProbeOffMainThread(source) {
+            startBackgroundTrustProbe(source: source)
+            return
+        }
+        applyTrustResult(accessibility.currentTrust(source: source))
+    }
+
+    private func startBackgroundTrustProbe(source: AccessibilityTrustCheckSource) {
+        if !AccessibilityTrustPolling.shouldStartProbe(inFlight: trustProbeInFlight) {
+            pendingTrustSource = source
+            return
+        }
+        trustProbeInFlight = true
+        let input = accessibility.makeProbeInput()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let probe = AccessibilityClient.executeProbe(input)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let model = self else { return }
+                    model.trustProbeInFlight = false
+                    let trusted = model.accessibility.applyProbe(source: source, input: input, probe: probe)
+                    model.applyTrustResult(trusted)
+                    if let pending = model.pendingTrustSource {
+                        model.pendingTrustSource = nil
+                        model.refreshAccessibilityTrust(source: pending)
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyTrustResult(_ trusted: Bool) {
         let changed = accessibilityTrusted != trusted
         if changed {
             accessibilityTrusted = trusted
@@ -197,23 +247,15 @@ final class AppModel {
     }
 
     var menuBarSymbol: String {
-        switch menuBarActivity {
-        case .idle:
-            return "macwindow"
-        case .busy:
-            return "hourglass"
-        case .success:
-            return "checkmark.circle"
-        }
+        MenuBarPresentation.symbol(
+            isBusy: menuBarActivity == .busy,
+            isSuccess: menuBarActivity == .success,
+            statusMessage: statusMessage
+        )
     }
 
     var menuBarAccessibilityLabel: String {
-        switch menuBarActivity {
-        case .idle:
-            return "Window Minder"
-        case .busy, .success:
-            return statusMessage ?? "Window Minder"
-        }
+        MenuBarPresentation.accessibilityLabel(statusMessage: statusMessage)
     }
 
     func storeNow() {
@@ -289,26 +331,37 @@ final class AppModel {
     }
 
     func ignoreFrontmost() {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let bundleID: String?
-        if let current = frontmost?.bundleIdentifier, !current.isEmpty, !isOwnBundle(current) {
-            bundleID = current
-        } else {
-            bundleID = externalFrontmostBundleID
+        var own: Set<String> = [WindowMinderIdentity.bundleIdentifier]
+        if let bundleID = Bundle.main.bundleIdentifier {
+            own.insert(bundleID)
         }
-        guard let bundleID else {
-            presentStatus("There is no frontmost app to ignore.")
-            return
+        let decision = IgnoreFrontmost.decide(
+            frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+            recordedExternalBundleID: externalFrontmostBundleID,
+            ownBundleIDs: own
+        )
+        switch decision {
+        case .ignore(let bundleID):
+            if !ignoredBundleIDs.contains(bundleID) {
+                ignoredBundleIDs.append(bundleID)
+                ignoredBundleIDs.sort()
+            }
+            let message = IgnoreFrontmost.message(for: decision, appName: appName(for: bundleID))
+            ignoreMessage = message
+            presentStatus(message)
+        case .noApp, .cannotIgnoreSelf:
+            let message = IgnoreFrontmost.message(for: decision, appName: "")
+            ignoreMessage = message
+            presentStatus(message)
         }
-        if isOwnBundle(bundleID) {
-            presentStatus("Window Minder cannot ignore itself.")
-            return
-        }
-        if !ignoredBundleIDs.contains(bundleID) {
-            ignoredBundleIDs.append(bundleID)
-            ignoredBundleIDs.sort()
-        }
-        presentStatus("Ignoring \(appName(for: bundleID)).")
+    }
+
+    func clearStoreHotkey() {
+        storeHotkey = .cleared
+    }
+
+    func clearRestoreHotkey() {
+        restoreHotkey = .cleared
     }
 
     func removeIgnored(_ bundleID: String) {
@@ -363,7 +416,7 @@ final class AppModel {
         guard trustOrExplain() else { return false }
         guard coordinator != nil else {
             inProgressStatus = nil
-            presentStatus("Window Minder is still starting.")
+            presentStatus(MenuBarPresentation.stillStarting)
             return false
         }
         menuBarGeneration += 1
@@ -612,18 +665,73 @@ final class AppModel {
         return identifiers
     }
 
-    private func registerHotkeys() {
-        hotkeys.register(store: storeHotkey, restore: restoreHotkey)
-        hotkeyMessage = hotkeys.registrationError
+    private func handleHotkeyChange(slot: HotkeySlot, previous: StoredHotkey) {
+        guard !suppressHotkeyObservation else { return }
+        if slot == .store, storeHotkey == previous { return }
+        if slot == .restore, restoreHotkey == previous { return }
+
+        let previousStore = slot == .store ? previous : storeHotkey
+        let previousRestore = slot == .restore ? previous : restoreHotkey
+        let result = HotkeyRegistration.commit(
+            previousStore: previousStore.combo,
+            previousRestore: previousRestore.combo,
+            proposedStore: storeHotkey.combo,
+            proposedRestore: restoreHotkey.combo
+        ) { store, restore in
+            self.hotkeys.register(store: StoredHotkey(store), restore: StoredHotkey(restore))
+        }
+
+        if result.didRevert {
+            suppressHotkeyObservation = true
+            storeHotkey = StoredHotkey(result.store)
+            restoreHotkey = StoredHotkey(result.restore)
+            suppressHotkeyObservation = false
+            hotkeyMessage = HotkeyPolicy.settingsMessage(
+                registrationError: result.registrationError,
+                store: storeHotkey.combo,
+                restore: restoreHotkey.combo
+            )
+            return
+        }
+
+        registeredStoreHotkey = StoredHotkey(result.store)
+        registeredRestoreHotkey = StoredHotkey(result.restore)
+        persist(storeHotkey, codeKey: Keys.storeHotkeyKeyCode, modifierKey: Keys.storeHotkeyModifiers, clearedKey: Keys.storeHotkeyCleared)
+        persist(restoreHotkey, codeKey: Keys.restoreHotkeyKeyCode, modifierKey: Keys.restoreHotkeyModifiers, clearedKey: Keys.restoreHotkeyCleared)
+        refreshHotkeyMessage(registrationError: result.registrationError)
     }
 
-    private func persist(_ hotkey: StoredHotkey, codeKey: String, modifierKey: String) {
+    private func registerHotkeys() {
+        let error = hotkeys.register(store: storeHotkey, restore: restoreHotkey)
+        registeredStoreHotkey = storeHotkey
+        registeredRestoreHotkey = restoreHotkey
+        refreshHotkeyMessage(registrationError: error)
+    }
+
+    private func refreshHotkeyMessage(registrationError: String?) {
+        hotkeyMessage = HotkeyPolicy.settingsMessage(
+            registrationError: registrationError,
+            store: storeHotkey.combo,
+            restore: restoreHotkey.combo
+        )
+    }
+
+    private func persist(_ hotkey: StoredHotkey, codeKey: String, modifierKey: String, clearedKey: String) {
+        defaults.set(hotkey.isCleared, forKey: clearedKey)
         defaults.set(Int(hotkey.keyCode), forKey: codeKey)
         defaults.set(Int(hotkey.modifiers), forKey: modifierKey)
     }
 
-    private static func hotkey(_ defaults: UserDefaults, codeKey: String, modifierKey: String) -> StoredHotkey {
-        StoredHotkey(
+    private static func hotkey(
+        _ defaults: UserDefaults,
+        codeKey: String,
+        modifierKey: String,
+        clearedKey: String
+    ) -> StoredHotkey {
+        if defaults.bool(forKey: clearedKey) {
+            return .cleared
+        }
+        return StoredHotkey(
             keyCode: UInt32(defaults.integer(forKey: codeKey)),
             modifiers: UInt32(defaults.integer(forKey: modifierKey))
         )
@@ -659,6 +767,8 @@ private enum Keys {
     static let storeHotkeyModifiers = "storeHotkeyModifiers"
     static let restoreHotkeyKeyCode = "restoreHotkeyKeyCode"
     static let restoreHotkeyModifiers = "restoreHotkeyModifiers"
+    static let storeHotkeyCleared = "storeHotkeyCleared"
+    static let restoreHotkeyCleared = "restoreHotkeyCleared"
     static let ignoredBundleIDs = "ignoredBundleIDs"
 }
 

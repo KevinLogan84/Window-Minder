@@ -470,6 +470,7 @@ extension View {
     public func accessibilityHidden(_ hidden: Bool) -> AnyView { AnyView() }
     public func formStyle(_ style: FormStyle) -> AnyView { AnyView() }
     public func buttonStyle<S: ButtonStyle>(_ style: S) -> AnyView { AnyView() }
+    public func disabled(_ disabled: Bool) -> AnyView { AnyView() }
     public func contentShape<S: Shape>(_ shape: S) -> AnyView { AnyView() }
     public func background<V: View>(_ background: V, alignment: Alignment = .center) -> AnyView { AnyView() }
     public func background<V: View>(

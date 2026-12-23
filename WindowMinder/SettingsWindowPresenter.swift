@@ -56,13 +56,29 @@ enum SettingsWindowPresenter {
             }
             Self.opening = true
         }
-        Self.orderFront()
+        _ = Self.orderFront()
         // openSettings can create the window on the next turn. Activate and raise it then too.
+        // A closed leftover is never raised; wait until the new window is visible.
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                NSApp.activate(ignoringOtherApps: true)
-                SettingsWindowPresenter.orderFront()
-                SettingsWindowPresenter.opening = false
+                SettingsWindowPresenter.finishOpening(attempt: 0)
+            }
+        }
+    }
+
+    private static func finishOpening(attempt: Int) {
+        NSApp.activate(ignoringOtherApps: true)
+        if Self.orderFront() {
+            Self.opening = false
+            return
+        }
+        guard attempt < 8 else {
+            Self.opening = false
+            return
+        }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                SettingsWindowPresenter.finishOpening(attempt: attempt + 1)
             }
         }
     }
@@ -87,14 +103,14 @@ enum SettingsWindowPresenter {
         return window.title == SettingsActionHost.sceneTitle
     }
 
-    private static func orderFront() {
-        let settings = NSApp.windows.filter { window in
-            SettingsWindowPlanner.isSettingsWindow(Self.candidate(for: window))
+    @discardableResult
+    private static func orderFront() -> Bool {
+        let windows = NSApp.windows
+        let candidates = windows.map { Self.candidate(for: $0) }
+        guard let index = SettingsWindowPlanner.indexOfWindowToOrderFront(in: candidates) else {
+            return false
         }
-        guard let window = settings.first(where: { $0.isVisible })
-            ?? settings.first(where: { $0.isMiniaturized })
-            ?? settings.first
-        else { return }
+        let window = windows[index]
         window.title = SettingsWindowPlanner.windowTitle
         var behavior = window.collectionBehavior
         behavior.insert(.moveToActiveSpace)
@@ -105,6 +121,7 @@ enum SettingsWindowPresenter {
         window.makeKeyAndOrderFront(nil)
         // Accessory apps are not ordered front by makeKeyAndOrderFront alone.
         window.orderFrontRegardless()
+        return true
     }
 
     private static func candidate(for window: NSWindow) -> SettingsWindowCandidate {

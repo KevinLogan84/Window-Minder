@@ -39,6 +39,24 @@ public enum AccessibilityTrustPolling {
     public static func menuAllowsWindowActions(isTrusted: Bool) -> Bool {
         isTrusted
     }
+
+    /// Idle polls, menu tracking, and activation checks copy windows off the
+    /// main thread so a slow Accessibility server cannot freeze the menu.
+    /// Launch and an explicit Store or Restore still check on the main thread
+    /// so the first menu and the action use a live result.
+    public static func runsProbeOffMainThread(_ source: AccessibilityTrustCheckSource) -> Bool {
+        switch source {
+        case .action, .launch:
+            return false
+        case .poll, .activation, .notification, .menuOpen, .frontmost:
+            return true
+        }
+    }
+
+    /// A second probe waits until the one in flight finishes.
+    public static func shouldStartProbe(inFlight: Bool) -> Bool {
+        !inFlight
+    }
 }
 
 /// Where a trust check was triggered. Raw values are the Console log tokens.

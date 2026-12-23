@@ -171,6 +171,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         if let statusMessage = model.statusMessage, !statusMessage.isEmpty {
             menu.addItem(label(statusMessage))
         }
+        if let hotkeyMessage = model.hotkeyMessage, !hotkeyMessage.isEmpty {
+            menu.addItem(label(hotkeyMessage))
+        }
 
         menu.addItem(.separator())
         menu.addItem(savedLayoutsItem())
@@ -274,11 +277,17 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         withObservationTracking {
             _ = model.menuBarActivity
             _ = model.statusMessage
+            _ = model.isWindowOperationRunning
+            _ = model.hotkeyMessage
+            _ = model.loginState
+            _ = model.loginMessage
+            _ = model.accessibilityTrusted
         } onChange: { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let controller = self else { return }
                 MainActor.assumeIsolated {
                     controller.applyIcon()
+                    controller.rebuildIfOpen()
                     controller.trackIcon()
                 }
             }

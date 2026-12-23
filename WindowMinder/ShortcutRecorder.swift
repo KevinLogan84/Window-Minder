@@ -5,6 +5,8 @@ import SwiftUI
 struct ShortcutRecorder: View {
     let title: String
     @Binding var hotkey: StoredHotkey
+    var otherHotkey: StoredHotkey = .cleared
+    var onClear: (() -> Void)?
     @State private var recording = false
     @State private var hint: String?
 
@@ -40,8 +42,8 @@ struct ShortcutRecorder: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title) shortcut")
-        .accessibilityValue(recording ? "Recording" : HotkeyFormatting.displayString(for: hotkey))
-        .accessibilityHint("Activate, then press a key combination that includes Control, Option, Shift, or Command.")
+        .accessibilityValue(recording ? (hint ?? "Recording") : HotkeyFormatting.displayString(for: hotkey))
+        .accessibilityHint(HotkeyPolicy.recorderHint)
         .background {
             KeyDownCatcher(isRecording: recording) { event in
                 handle(event)
@@ -59,22 +61,31 @@ struct ShortcutRecorder: View {
     }
 
     private func handle(_ event: NSEvent) {
-        if event.keyCode == 53 {
+        let relevant = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let modifiers = CarbonModifiers.carbon(from: relevant)
+        switch HotkeyPolicy.recorderDecision(keyCode: UInt32(event.keyCode), modifiers: modifiers) {
+        case .cancel:
             recording = false
             hint = nil
-            return
+        case .clear:
+            recording = false
+            hint = nil
+            if let onClear {
+                onClear()
+            } else {
+                hotkey = .cleared
+            }
+        case .reject(let reason):
+            hint = reason
+        case .accept(let combo):
+            if HotkeyPolicy.conflicts(combo, otherHotkey.combo) {
+                hint = HotkeyPolicy.duplicateShortcut
+                return
+            }
+            hotkey = StoredHotkey(combo)
+            recording = false
+            hint = nil
         }
-        let relevant = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard !relevant.isEmpty else {
-            hint = "Add a modifier key"
-            return
-        }
-        hotkey = StoredHotkey(
-            keyCode: UInt32(event.keyCode),
-            modifiers: CarbonModifiers.carbon(from: relevant)
-        )
-        recording = false
-        hint = nil
     }
 }
 

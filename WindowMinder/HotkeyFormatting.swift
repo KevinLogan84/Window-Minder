@@ -6,11 +6,33 @@ struct StoredHotkey: Equatable {
     var modifiers: UInt32
 
     static var storeWindows: StoredHotkey {
-        StoredHotkey(keyCode: UInt32(kVK_ANSI_S), modifiers: CarbonModifiers.controlOptionCommand)
+        StoredHotkey(HotkeyCombo.storeDefault)
     }
 
     static var restoreWindows: StoredHotkey {
-        StoredHotkey(keyCode: UInt32(kVK_ANSI_R), modifiers: CarbonModifiers.controlOptionCommand)
+        StoredHotkey(HotkeyCombo.restoreDefault)
+    }
+
+    static var cleared: StoredHotkey {
+        StoredHotkey(HotkeyCombo.cleared)
+    }
+
+    var isCleared: Bool {
+        modifiers == 0
+    }
+
+    var combo: HotkeyCombo {
+        HotkeyCombo(keyCode: keyCode, modifiers: modifiers)
+    }
+
+    init(keyCode: UInt32, modifiers: UInt32) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+    }
+
+    init(_ combo: HotkeyCombo) {
+        self.keyCode = combo.keyCode
+        self.modifiers = combo.modifiers
     }
 }
 
@@ -40,6 +62,9 @@ enum CarbonModifiers {
 
 enum HotkeyFormatting {
     static func displayString(for hotkey: StoredHotkey) -> String {
+        if hotkey.isCleared {
+            return HotkeyPolicy.clearedDisplay
+        }
         let flags = CarbonModifiers.cocoa(from: hotkey.modifiers)
         var parts: [String] = []
         if flags.contains(.control) { parts.append("⌃") }
