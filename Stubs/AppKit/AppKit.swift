@@ -193,6 +193,7 @@ open class NSWorkspace: NSObject {
     public static let didActivateApplicationNotification = Notification.Name("NSWorkspaceDidActivateApplicationNotification")
     public static let didWakeNotification = Notification.Name("NSWorkspaceDidWakeNotification")
     public static let screensDidWakeNotification = Notification.Name("NSWorkspaceScreensDidWakeNotification")
+    public static let didLaunchApplicationNotification = Notification.Name("NSWorkspaceDidLaunchApplicationNotification")
     public static let applicationUserInfoKey = "NSWorkspaceApplicationKey"
 }
 

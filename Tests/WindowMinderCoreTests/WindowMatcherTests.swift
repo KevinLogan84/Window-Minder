@@ -331,6 +331,23 @@ final class WindowMatcherTests: XCTestCase {
         XCTAssertEqual(retryMatches[0].live.windowIndex, 1)
     }
 
+    func testReorderedTitleChangesMatchByNearestFrame() {
+        let saved = [
+            window("com.apple.Safari", "Inbox", 0, x: 10),
+            window("com.apple.Safari", "Calendar", 1, x: 800),
+        ]
+        let live = [
+            window("com.apple.Safari", "Calendar — today", 0, x: 800),
+            window("com.apple.Safari", "Inbox — 3", 1, x: 10),
+        ]
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.live.windowTitle, "Inbox — 3")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.saved.frame.x, 10)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.windowTitle, "Calendar — today")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.frame.x, 800)
+    }
+
     private func window(_ bundle: String, _ title: String, _ index: Int, x: Double = 0) -> WindowRecord {
         WindowRecord(
             bundleIdentifier: bundle,

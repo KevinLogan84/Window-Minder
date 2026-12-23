@@ -194,6 +194,31 @@ public enum PointerDrag {
     }
 }
 
+/// At launch there is no in-memory snapshot. The last saved layout is the
+/// setup to wait for when the screens that are connected now are a subset of it.
+public enum LaunchDisplayBaseline {
+    public static func displays(
+        snapshotDisplays: [DisplayDescriptor]?,
+        savedLayoutsNewestFirst: [SavedLayout]
+    ) -> [DisplayDescriptor] {
+        if let snapshotDisplays, !snapshotDisplays.isEmpty {
+            return snapshotDisplays
+        }
+        if let newest = savedLayoutsNewestFirst.first(where: { layout in
+            !layout.windows.isEmpty
+                && !layout.displays.isEmpty
+                && !layout.displays.allSatisfy { DisplayIdentity.isPlaceholder($0) }
+        }) {
+            return newest.displays
+        }
+        return []
+    }
+
+    public static func tokens(from displays: [DisplayDescriptor]) -> [String] {
+        displays.map { DisplayIdentity.token(for: $0) }
+    }
+}
+
 public enum DisplaySubset {
     /// Every current token occurs in `earlier`, and `earlier` still has at least one
     /// token left over. Order does not matter. An empty current set is a strict
@@ -668,7 +693,31 @@ public enum LayoutCatalog {
                 return !uuid.isEmpty && currentUUIDs.contains(uuid)
             }
         }
-        return newest(overlapping.isEmpty ? legacy : overlapping)
+        if !overlapping.isEmpty {
+            return newest(overlapping)
+        }
+        // A pre-EDID file still loads after a reboot, when UUIDs change. If the
+        // current panels report EDID and every saved name is present and none of
+        // those names match, this is a different desk of the same size.
+        let named = legacy.filter { namesAreCompatible(saved: $0.displays, current: configuration.displays) }
+        if configuration.displays.contains(where: DisplayIdentity.usesEDID) {
+            return newest(named)
+        }
+        return newest(legacy)
+    }
+
+    /// Names distinguish two desks only when both sides recorded them.
+    private static func namesAreCompatible(saved: [DisplayDescriptor], current: [DisplayDescriptor]) -> Bool {
+        let savedNames = Set(saved.compactMap { normalizedName($0.name) })
+        let currentNames = Set(current.compactMap { normalizedName($0.name) })
+        if savedNames.isEmpty || currentNames.isEmpty { return true }
+        return !savedNames.isDisjoint(with: currentNames)
+    }
+
+    private static func normalizedName(_ name: String?) -> String? {
+        guard let name else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func newest(_ layouts: [SavedLayout]) -> SavedLayout? {
@@ -783,10 +832,68 @@ public enum WindowPlacement {
         current: [DisplayDescriptor],
         matches: (DisplayDescriptor) -> Bool
     ) -> DisplayDescriptor? {
-        let savedGroup = saved.filter(matches).sorted(by: leftToRight)
-        let currentGroup = current.filter(matches).sorted(by: leftToRight)
-        guard let index = savedGroup.firstIndex(of: source), index < currentGroup.count else { return nil }
-        return currentGroup[index]
+        let savedGroup = saved.filter(matches)
+        let currentGroup = current.filter(matches)
+        guard savedGroup.contains(source) else { return nil }
+        if savedGroup.count > 1 || currentGroup.count > 1 {
+            return disambiguate(source, savedGroup: savedGroup, currentGroup: currentGroup)
+        }
+        let savedOrdered = savedGroup.sorted(by: leftToRight)
+        let currentOrdered = currentGroup.sorted(by: leftToRight)
+        guard let index = savedOrdered.firstIndex(of: source), index < currentOrdered.count else { return nil }
+        return currentOrdered[index]
+    }
+
+    /// Two panels with the same EDID token (often serial 0) cannot be told apart
+    /// by identity alone. UUID is stable for this boot, so a swap in Displays
+    /// settings still follows the physical panel. If the UUID changed, left-to-right
+    /// is used only while the arrangement is unchanged; otherwise the window stays
+    /// on the display whose origin is closest to the saved origin.
+    private static func disambiguate(
+        _ source: DisplayDescriptor,
+        savedGroup: [DisplayDescriptor],
+        currentGroup: [DisplayDescriptor]
+    ) -> DisplayDescriptor? {
+        let sourceUUID = source.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !sourceUUID.isEmpty {
+            let uuidMatches = currentGroup.filter {
+                $0.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sourceUUID
+            }
+            if uuidMatches.count == 1 {
+                return uuidMatches[0]
+            }
+        }
+        if arrangementUnchanged(saved: savedGroup, current: currentGroup) {
+            let savedOrdered = savedGroup.sorted(by: leftToRight)
+            let currentOrdered = currentGroup.sorted(by: leftToRight)
+            guard let index = savedOrdered.firstIndex(of: source), index < currentOrdered.count else { return nil }
+            return currentOrdered[index]
+        }
+        return currentGroup.min { lhs, rhs in
+            originDistance(source.frame, lhs.frame) < originDistance(source.frame, rhs.frame)
+        }
+    }
+
+    private static func arrangementUnchanged(saved: [DisplayDescriptor], current: [DisplayDescriptor]) -> Bool {
+        let savedOrdered = saved.sorted(by: leftToRight)
+        let currentOrdered = current.sorted(by: leftToRight)
+        guard savedOrdered.count == currentOrdered.count else { return false }
+        for (savedDisplay, currentDisplay) in zip(savedOrdered, currentOrdered) {
+            if savedDisplay.frame.x != currentDisplay.frame.x || savedDisplay.frame.y != currentDisplay.frame.y {
+                // Origins can jitter by a point on replug. A swap moves them much farther.
+                if abs(savedDisplay.frame.x - currentDisplay.frame.x) > 8
+                    || abs(savedDisplay.frame.y - currentDisplay.frame.y) > 8 {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private static func originDistance(_ lhs: WMRect, _ rhs: WMRect) -> Double {
+        let dx = lhs.x - rhs.x
+        let dy = lhs.y - rhs.y
+        return dx * dx + dy * dy
     }
 
     private static func sameGeometry(_ candidate: DisplayDescriptor, _ source: DisplayDescriptor) -> Bool {

@@ -109,12 +109,29 @@ public enum WindowMatcher {
             }
 
             let stillUnmatched = unmatchedSaved.filter { !matchedByTitle.contains($0) }
+            let unusedAtFallback = liveIndexes.filter { !usedLive.contains($0) }
+            // Frames can tell windows apart only when more than one window is still
+            // unmatched on both sides. A single leftover window keeps the index
+            // fallback so a closed window is not paired with a newly opened one.
+            let pairByFrame = stillUnmatched.count >= 2 && unusedAtFallback.count >= 2
             for savedIndex in stillUnmatched {
                 let record = savedWindows[savedIndex]
-                let candidates = liveIndexes
-                    .filter { !usedLive.contains($0) && liveWindows[$0].windowIndex == record.windowIndex }
-                    .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
-                guard let liveIndex = candidates.first else { continue }
+                let unused = liveIndexes.filter { !usedLive.contains($0) }
+                guard !unused.isEmpty else { continue }
+                let liveIndex: Int
+                if pairByFrame, let nearest = nearestLiveIndex(
+                    to: record,
+                    among: unused,
+                    liveWindows: liveWindows
+                ) {
+                    liveIndex = nearest
+                } else {
+                    let candidates = unused
+                        .filter { liveWindows[$0].windowIndex == record.windowIndex }
+                        .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
+                    guard let fallback = candidates.first else { continue }
+                    liveIndex = fallback
+                }
                 matches.append(WindowMatch(saved: record, live: liveWindows[liveIndex]))
                 usedLive.insert(liveIndex)
             }
@@ -132,6 +149,33 @@ public enum WindowMatcher {
     private static func isStandard(_ window: LiveWindow) -> Bool {
         if window.role == nil && window.subrole == nil { return true }
         return WindowCaptureRules.isStandardWindow(role: window.role, subrole: window.subrole)
+    }
+
+    /// When titles no longer match, pair by nearest saved frame. Index is used
+    /// only when two live windows are equally close, so a reorder cannot swap them.
+    private static func nearestLiveIndex(
+        to saved: WindowRecord,
+        among liveIndexes: [Int],
+        liveWindows: [WindowRecord]
+    ) -> Int? {
+        let scored = liveIndexes.map { index -> (Int, Double) in
+            (index, frameDistance(saved.frame, liveWindows[index].frame))
+        }
+        guard let best = scored.map(\.1).min() else { return nil }
+        let closest = scored.filter { abs($0.1 - best) < 0.0001 }
+        if closest.count == 1 {
+            return closest[0].0
+        }
+        if liveIndexes.count == 1 {
+            return liveIndexes[0]
+        }
+        return nil
+    }
+
+    private static func frameDistance(_ lhs: WMRect, _ rhs: WMRect) -> Double {
+        let dx = lhs.x - rhs.x
+        let dy = lhs.y - rhs.y
+        return dx * dx + dy * dy
     }
 }
 

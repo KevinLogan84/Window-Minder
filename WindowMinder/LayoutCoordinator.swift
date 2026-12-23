@@ -55,6 +55,12 @@ final class LayoutCoordinator {
     private var suppressDisplayReaction = false
     private var displayTask: Task<Void, Never>?
     private var lateRetryTask: Task<Void, Never>?
+    private var pendingLaunchTask: Task<Void, Never>?
+    private var pendingRestoreWindows: [WindowRecord] = []
+    private var pendingRestoreSettled: [WindowRecord] = []
+    private var pendingRestoreKey: String?
+    private var handledLaunchBundles: Set<String> = []
+    private var firstSeenPendingFrames: [String: WMRect] = [:]
     /// The real screens went away, or the stand-in screen showed, since the last
     /// settled decision. macOS squeezes windows when that happens, so the layout is
     /// applied again even when the same setup comes back.
@@ -104,6 +110,7 @@ final class LayoutCoordinator {
         observeScreenChanges()
         observeDisplayReconfiguration()
         observeWake()
+        observeAppLaunches()
         acceptingSnapshots = false
         if accessibility.isTrusted {
             if settings().autoRestore {
@@ -198,7 +205,8 @@ final class LayoutCoordinator {
         }
         let prepared = LayoutOverwrite.prepareStore(
             existing: existingLayout?.windows,
-            captured: report.windows
+            captured: report.windows,
+            unreadBundleIdentifiers: report.timedOutBundleIdentifiers
         )
         guard prepared.shouldSave else {
             layoutLogger.error(
@@ -294,9 +302,24 @@ final class LayoutCoordinator {
         )
         lateRetryTask?.cancel()
         lateRetryTask = nil
+        pendingLaunchTask?.cancel()
+        pendingLaunchTask = nil
+        pendingRestoreWindows = []
+        pendingRestoreSettled = []
+        pendingRestoreKey = nil
+        handledLaunchBundles = []
+        firstSeenPendingFrames = [:]
+        acceptingSnapshots = false
+        snapshotTimer?.invalidate()
+        snapshotTimer = nil
+        activityWork?.cancel()
+        activityWork = nil
         await acquireAX()
         if Task.isCancelled {
             releaseAX()
+            if displays.current().key == configuration.key {
+                resumeSnapshots(for: configuration)
+            }
             return announceWhenIdle ? MenuStatusLine.couldNotRestore : ""
         }
         let applyGeneration = displayGeneration
@@ -336,6 +359,8 @@ final class LayoutCoordinator {
         // A display change during the apply already armed a new wait; that wait owns what happens next.
         if !pending.isEmpty, displayGeneration == applyGeneration {
             startLateRetries(pending, settled: report.matchedSaved, configurationKey: configuration.key)
+        } else if displayGeneration == applyGeneration, displays.current().key == configuration.key {
+            resumeSnapshots(for: configuration)
         }
         let summary = RestoreSummary(
             restored: report.summary.restored,
@@ -355,6 +380,9 @@ final class LayoutCoordinator {
     /// is taken only for each pass. A display event or another Restore cancels it.
     private func startLateRetries(_ windows: [WindowRecord], settled initialSettled: [WindowRecord], configurationKey: String) {
         lateRetryTask?.cancel()
+        acceptingSnapshots = false
+        snapshotTimer?.invalidate()
+        snapshotTimer = nil
         let started = Date()
         lateRetryTask = Task { @MainActor in
             var pending = windows
@@ -393,11 +421,188 @@ final class LayoutCoordinator {
                     ignoredBundleIdentifiers: ignored
                 )
             }
+            guard !Task.isCancelled else { return }
+            self.lateRetryTask = nil
             if restored > 0 {
                 layoutLogger.notice("Late retry restored=\(restored, privacy: .public) stillMissing=\(pending.count, privacy: .public)")
                 onStatus("Restored \(restored) more \(restored == 1 ? "window" : "windows") as \(restored == 1 ? "it" : "they") opened.")
             }
+            if !pending.isEmpty, displays.current().key == configurationKey {
+                startPendingLaunchWatch(pending, settled: settled, configurationKey: configurationKey)
+            }
+            if displays.current().key == configurationKey {
+                resumeSnapshots(for: displays.current())
+            }
         }
+    }
+
+    /// After the 30-second retry, keep the still-missing windows until the display
+    /// setup changes. Each app is restored once when it opens. Apps are not launched.
+    private func startPendingLaunchWatch(
+        _ windows: [WindowRecord],
+        settled: [WindowRecord],
+        configurationKey: String
+    ) {
+        pendingRestoreWindows = windows
+        pendingRestoreSettled = settled
+        pendingRestoreKey = configurationKey
+        handledLaunchBundles = []
+        firstSeenPendingFrames = [:]
+        pendingLaunchTask?.cancel()
+        pendingLaunchTask = Task { @MainActor in
+            await restorePendingRunningApps(configurationKey: configurationKey)
+        }
+    }
+
+    private func observeAppLaunches() {
+        let token = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let coordinator = self else { return }
+            let bundle = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
+                .bundleIdentifier
+            MainActor.assumeIsolated {
+                coordinator.appDidLaunch(bundleIdentifier: bundle)
+            }
+        }
+        observers.append(token)
+    }
+
+    private func appDidLaunch(bundleIdentifier: String?) {
+        guard let bundleIdentifier, let key = pendingRestoreKey else { return }
+        guard displays.current().key == key else {
+            clearPendingLaunchWatch()
+            return
+        }
+        let windows = LateAppLaunchRestore.windowsToRestore(
+            launchedBundleIdentifier: bundleIdentifier,
+            pending: pendingRestoreWindows,
+            alreadyHandledBundles: handledLaunchBundles
+        )
+        guard !windows.isEmpty else { return }
+        pendingLaunchTask?.cancel()
+        pendingLaunchTask = Task { @MainActor in
+            await restorePendingBundle(bundleIdentifier, windows: windows, configurationKey: key)
+        }
+    }
+
+    private func restorePendingRunningApps(configurationKey: String) async {
+        let bundles = Set(pendingRestoreWindows.map(\.bundleIdentifier)).sorted()
+        for bundle in bundles {
+            guard !Task.isCancelled, displays.current().key == configurationKey else { return }
+            let windows = LateAppLaunchRestore.windowsToRestore(
+                launchedBundleIdentifier: bundle,
+                pending: pendingRestoreWindows,
+                alreadyHandledBundles: handledLaunchBundles
+            )
+            guard !windows.isEmpty else { continue }
+            let running = accessibility.restoreTargets(for: windows, ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers)
+            guard running.contains(where: { $0.bundleIdentifier == bundle }) else { continue }
+            await restorePendingBundle(bundle, windows: windows, configurationKey: configurationKey)
+        }
+    }
+
+    private func restorePendingBundle(
+        _ bundleIdentifier: String,
+        windows: [WindowRecord],
+        configurationKey: String
+    ) async {
+        guard displays.current().key == configurationKey else { return }
+        do {
+            try await Task.sleep(nanoseconds: 800_000_000)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled, displays.current().key == configurationKey else { return }
+        let ignored = settings().ignoredBundleIdentifiers
+        let height = displays.primaryHeight()
+        guard height > 0 else { return }
+        await acquireAX()
+        guard !Task.isCancelled, displays.current().key == configurationKey else {
+            releaseAX()
+            return
+        }
+        let targets = accessibility.restoreTargets(for: windows, ignoredBundleIdentifiers: ignored)
+        let capture = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .store)
+        releaseAX()
+        var firstSeen = firstSeenPendingFrames
+        for window in capture.windows where window.bundleIdentifier == bundleIdentifier {
+            let key = pendingFrameKey(window)
+            if firstSeen[key] == nil {
+                firstSeen[key] = window.frame
+            }
+        }
+        firstSeenPendingFrames = firstSeen
+        do {
+            try await Task.sleep(nanoseconds: 400_000_000)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled, displays.current().key == configurationKey else { return }
+        await acquireAX()
+        guard !Task.isCancelled, displays.current().key == configurationKey else {
+            releaseAX()
+            return
+        }
+        let later = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .store)
+        var movable = windows
+        let laterMatches = WindowMatcher.match(saved: windows, live: later.windows, ignoredBundleIdentifiers: ignored)
+        for match in laterMatches {
+            let key = pendingFrameKey(match.live)
+            if let seen = firstSeenPendingFrames[key],
+               LateAppLaunchRestore.userHasPlaced(firstSeen: seen, current: match.live.frame) {
+                movable.removeAll { $0 == match.saved }
+                pendingRestoreSettled.append(match.saved)
+                pendingRestoreWindows.removeAll { $0 == match.saved }
+            }
+        }
+        var restored = 0
+        if !movable.isEmpty {
+            let report = await AXWindowWork.restore(
+                targets: targets,
+                saved: movable,
+                alreadySettled: pendingRestoreSettled,
+                ignoredBundleIdentifiers: ignored,
+                primaryHeight: height
+            )
+            restored = report.summary.restored
+            pendingRestoreSettled.append(contentsOf: report.matchedSaved)
+            pendingRestoreWindows = LateWindowRetry.windowsToRetry(
+                saved: pendingRestoreWindows,
+                matched: report.matchedSaved,
+                ignoredBundleIdentifiers: ignored
+            )
+        }
+        releaseAX()
+        if later.windows.contains(where: { $0.bundleIdentifier == bundleIdentifier })
+            || capture.windows.contains(where: { $0.bundleIdentifier == bundleIdentifier }) {
+            handledLaunchBundles.insert(bundleIdentifier)
+        }
+        if restored > 0 {
+            layoutLogger.notice(
+                "Late launch restored=\(restored, privacy: .public) bundle=\(bundleIdentifier, privacy: .public) stillMissing=\(self.pendingRestoreWindows.count, privacy: .public)"
+            )
+            onStatus("Restored \(restored) more \(restored == 1 ? "window" : "windows") as \(restored == 1 ? "it" : "they") opened.")
+        }
+        if pendingRestoreWindows.isEmpty {
+            clearPendingLaunchWatch()
+        }
+    }
+
+    private func pendingFrameKey(_ window: WindowRecord) -> String {
+        "\(window.bundleIdentifier)#\(window.windowIndex)#\(window.windowTitle)"
+    }
+
+    private func clearPendingLaunchWatch() {
+        pendingLaunchTask?.cancel()
+        pendingLaunchTask = nil
+        pendingRestoreWindows = []
+        pendingRestoreSettled = []
+        pendingRestoreKey = nil
+        handledLaunchBundles = []
+        firstSeenPendingFrames = [:]
     }
 
     private func observeScreenChanges() {
@@ -519,6 +724,9 @@ final class LayoutCoordinator {
         dragWatch?.invalidate()
         dragWatch = nil
         displayTask?.cancel()
+        lateRetryTask?.cancel()
+        lateRetryTask = nil
+        clearPendingLaunchWatch()
         displayGeneration += 1
         clearWakeBaseline()
         coalescer.beginManualRestore()
@@ -530,13 +738,21 @@ final class LayoutCoordinator {
             displayChangePending = true
             return
         }
-        if signal.waitsForMissingDisplays, !wakeBaselineReady, let snapshot, !snapshot.configuration.displays.isEmpty {
-            wakeBaselineTokens = snapshot.configuration.displays.map { DisplayIdentity.token(for: $0) }
-            wakeBaselineHasLayout = hasSavedLayout(for: snapshot.configuration)
-            wakeBaselineReady = true
-            layoutLogger.info(
-                "Pre-wake setup displays=\(self.wakeBaselineTokens.count, privacy: .public) hasLayout=\(self.wakeBaselineHasLayout, privacy: .public)"
+        if signal.waitsForMissingDisplays, !wakeBaselineReady {
+            let layouts = (try? savedLayouts()) ?? []
+            let baselineDisplays = LaunchDisplayBaseline.displays(
+                snapshotDisplays: snapshot?.configuration.displays,
+                savedLayoutsNewestFirst: layouts
             )
+            if !baselineDisplays.isEmpty {
+                let baseline = DisplayConfiguration(displays: baselineDisplays)
+                wakeBaselineTokens = LaunchDisplayBaseline.tokens(from: baselineDisplays)
+                wakeBaselineHasLayout = hasSavedLayout(for: baseline)
+                wakeBaselineReady = true
+                layoutLogger.info(
+                    "Pre-wake setup displays=\(self.wakeBaselineTokens.count, privacy: .public) hasLayout=\(self.wakeBaselineHasLayout, privacy: .public)"
+                )
+            }
         }
         let name = signal.logName
         switch coalescer.note(signal, at: monotonicNow()) {
@@ -594,7 +810,7 @@ final class LayoutCoordinator {
                 break
             }
         }
-        if !armedFollowUp, !keyChanged, !acceptingSnapshots {
+        if !armedFollowUp, !keyChanged, !acceptingSnapshots, lateRetryTask == nil {
             resumeSnapshots(for: current)
         }
     }
@@ -608,8 +824,6 @@ final class LayoutCoordinator {
         dragWatch?.invalidate()
         dragWatch = nil
         screenWork?.cancel()
-        lateRetryTask?.cancel()
-        lateRetryTask = nil
         let epoch = automaticEpoch
         displayGeneration += 1
         let work = DispatchWorkItem { [weak self] in
@@ -639,12 +853,15 @@ final class LayoutCoordinator {
         if wakeBaselineReady {
             preWakeTokens = wakeBaselineTokens
             preWakeHasLayout = wakeBaselineHasLayout
-        } else if let previous, !previous.configuration.displays.isEmpty {
-            preWakeTokens = previous.configuration.displays.map { DisplayIdentity.token(for: $0) }
-            preWakeHasLayout = hasSavedLayout(for: previous.configuration)
         } else {
-            preWakeTokens = []
-            preWakeHasLayout = false
+            let layouts = (try? savedLayouts()) ?? []
+            let baselineDisplays = LaunchDisplayBaseline.displays(
+                snapshotDisplays: previous?.configuration.displays,
+                savedLayoutsNewestFirst: layouts
+            )
+            preWakeTokens = LaunchDisplayBaseline.tokens(from: baselineDisplays)
+            preWakeHasLayout = !baselineDisplays.isEmpty
+                && hasSavedLayout(for: DisplayConfiguration(displays: baselineDisplays))
         }
         let decision = coalescer.evaluate(
             generation,
@@ -669,12 +886,16 @@ final class LayoutCoordinator {
         case .skip:
             clearWakeBaseline()
             if settledOnRealDisplays { displaysDisturbed = false }
+            if keyChanged {
+                cancelRestoreRetriesBecauseDisplayKeyChanged()
+            }
             let notes = savePreviousLayoutIfNeeded(previous: previous, current: newConfiguration)
             if !notes.isEmpty {
                 onStatus(notes.joined(separator: " "))
             }
             resumeSnapshots(for: newConfiguration)
         case .restore:
+            cancelRestoreRetriesBecauseDisplayKeyChanged()
             clearWakeBaseline()
             displaysDisturbed = false
             // The same setup is back. Write where the windows were just before it went
@@ -774,11 +995,24 @@ final class LayoutCoordinator {
                 self.screenParametersChanged()
                 return
             }
-            self.resumeSnapshots(for: configuration)
+            if self.lateRetryTask == nil {
+                self.resumeSnapshots(for: configuration)
+            }
         }
     }
 
+    private func cancelRestoreRetriesBecauseDisplayKeyChanged() {
+        guard LateRetryCancel.shouldCancel(newRestoreStarting: false, displayKeyChanged: true) else { return }
+        lateRetryTask?.cancel()
+        lateRetryTask = nil
+        clearPendingLaunchWatch()
+    }
+
     private func resumeSnapshots(for configuration: DisplayConfiguration) {
+        guard SnapshotRestoreGate.shouldAcceptSnapshots(
+            restoreInFlight: suppressDisplayReaction || manualRestoreActive,
+            lateRetryRunning: lateRetryTask != nil
+        ) else { return }
         acceptingSnapshots = true
         if snapshot?.configuration.key != configuration.key {
             refreshSnapshot()
@@ -871,12 +1105,13 @@ final class LayoutCoordinator {
             appsTimedOut: report.appsTimedOut
         )
         guard outcome.shouldSave else { return }
-        let windows: [WindowRecord]
+        var windows: [WindowRecord]
         if let previous = snapshot, previous.configuration.key == configuration.key {
             windows = SnapshotMerge.merging(saved: previous.windows, captured: report.windows)
         } else {
             windows = report.windows
         }
+        windows = SnapshotMerge.preservingPending(snapshot: windows, pending: pendingRestoreWindows)
         let capturedAt = Date()
         lastSnapshotAt = capturedAt
         if let previous = snapshot, previous.configuration.key == configuration.key {

@@ -47,27 +47,22 @@ public enum WindowScanFilter {
         return true
     }
 
-    /// One process per bundle. Hidden, accessory, and ignored apps are already dropped.
+    /// Every regular process of a wanted bundle. Hidden, accessory, and ignored apps
+    /// are already dropped. Two processes that share a bundle identifier are both scanned.
     public static func appsToScan(
         _ candidates: [ScanCandidate],
         ignoredBundleIdentifiers: Set<String>,
         ownBundleIdentifier: String = WindowMinderIdentity.bundleIdentifier,
         includeHidden: Bool = false
     ) -> [ScanCandidate] {
-        var seen = Set<String>()
-        var result: [ScanCandidate] = []
-        for candidate in candidates
-        where shouldScan(
-            candidate,
-            ignoredBundleIdentifiers: ignoredBundleIdentifiers,
-            ownBundleIdentifier: ownBundleIdentifier,
-            includeHidden: includeHidden
-        ) {
-            if seen.insert(candidate.bundleIdentifier).inserted {
-                result.append(candidate)
-            }
+        candidates.filter {
+            shouldScan(
+                $0,
+                ignoredBundleIdentifiers: ignoredBundleIdentifiers,
+                ownBundleIdentifier: ownBundleIdentifier,
+                includeHidden: includeHidden
+            )
         }
-        return result
     }
 
     /// Running apps that have at least one saved window to restore.
@@ -196,7 +191,8 @@ public enum WindowCaptureRules {
         return role == windowRole
     }
 
-    /// Standard windows keep a stable index. Minimized ones are not stored.
+    /// Standard windows keep a stable index. Minimized windows are stored with
+    /// `minimized == true` so a later Restore leaves them in the Dock.
     /// Restore still sees them so a saved visible window can be un-minimized.
     public static func classify(_ windows: [ScannedWindowAttributes]) -> [ClassifiedWindow] {
         var index = 0
@@ -204,7 +200,7 @@ public enum WindowCaptureRules {
             let standard = isStandardWindow(role: window.role, subrole: window.subrole)
             let assigned = standard ? index : nil
             if standard { index += 1 }
-            let includeInStore = standard && !window.minimized && window.frame != nil
+            let includeInStore = standard && window.frame != nil
             let includeInRestore = standard && (window.frame != nil || window.minimized)
             return ClassifiedWindow(
                 attributes: window,
@@ -370,15 +366,36 @@ public enum StoreOutcome: Equatable, Sendable {
 }
 
 public enum SnapshotMerge {
-    /// Live windows replace saved windows for apps that are on screen.
-    /// An app with no live window keeps its saved record, so a snapshot taken
-    /// before that app launches does not forget it.
+    /// Live windows replace the saved windows they match. A saved window that
+    /// Accessibility did not return stays, including a sibling of an app that
+    /// still has another window open, and every window of an app that is not
+    /// running yet.
     public static func merging(saved: [WindowRecord], captured: [WindowRecord]) -> [WindowRecord] {
-        let liveBundles = Set(captured.map(\.bundleIdentifier))
-        let kept = saved.filter { record in
-            !record.bundleIdentifier.isEmpty && !liveBundles.contains(record.bundleIdentifier)
+        LayoutWindowMerge.keepingClosed(saved: saved, captured: captured).windows
+    }
+
+    /// After Restore, a snapshot must not write the frames macOS left on windows
+    /// that have not been moved yet. Those pending records keep the placed frames.
+    public static func preservingPending(
+        snapshot: [WindowRecord],
+        pending: [WindowRecord]
+    ) -> [WindowRecord] {
+        guard !pending.isEmpty else { return snapshot }
+        let matches = WindowMatcher.match(saved: pending, live: snapshot)
+        var remainingPending = pending
+        var result: [WindowRecord] = []
+        for record in snapshot {
+            if let match = matches.first(where: { $0.live == record }) {
+                result.append(match.saved)
+                remainingPending.removeAll { $0 == match.saved }
+            } else {
+                result.append(record)
+            }
         }
-        return captured + kept
+        for leftover in remainingPending where !result.contains(leftover) {
+            result.append(leftover)
+        }
+        return result
     }
 }
 
@@ -443,39 +460,41 @@ public enum LayoutOverwrite {
         }
     }
 
-    /// A capture must not replace a saved layout that has more windows.
-    /// Zero windows never erase a layout that still has windows. Fewer windows
-    /// are merged, keeping saved entries that are not open. A missing layout,
-    /// an empty one, or a capture with at least as many windows can be replaced.
+    /// A capture replaces a saved layout only when there is nothing to keep.
+    /// Equal or larger captures still keep saved windows the capture did not match.
     public static func shouldReplaceSavedLayout(existingWindowCount: Int?, capturedWindowCount: Int) -> Bool {
+        _ = capturedWindowCount
         guard let existingWindowCount else { return true }
-        if existingWindowCount == 0 { return true }
-        return capturedWindowCount >= existingWindowCount
+        return existingWindowCount == 0
     }
 
-    /// The windows to write for an explicit Store. A smaller capture keeps the
-    /// saved entries that are not open instead of replacing the file.
-    public static func prepareStore(existing: [WindowRecord]?, captured: [WindowRecord]) -> PreparedStore {
+    /// The windows to write for an explicit Store. Saved windows the capture did
+    /// not match stay, even when the capture has as many or more windows. A
+    /// timed-out app is unread: its saved records stay even if the total count
+    /// did not drop.
+    public static func prepareStore(
+        existing: [WindowRecord]?,
+        captured: [WindowRecord],
+        unreadBundleIdentifiers: Set<String> = []
+    ) -> PreparedStore {
         let existingWindows = existing ?? []
-        if !shouldReplaceSavedLayout(
-            existingWindowCount: existing?.count,
-            capturedWindowCount: captured.count
-        ) {
-            if captured.isEmpty {
-                return PreparedStore(
-                    windows: existingWindows,
-                    keptWindowCount: existingWindows.count,
-                    shouldSave: false
-                )
-            }
-            let merged = LayoutWindowMerge.keepingClosed(saved: existingWindows, captured: captured)
+        if existingWindows.isEmpty {
+            return PreparedStore(windows: captured, keptWindowCount: 0, shouldSave: true)
+        }
+        if captured.isEmpty {
             return PreparedStore(
-                windows: merged.windows,
-                keptWindowCount: merged.keptWindowCount,
-                shouldSave: true
+                windows: existingWindows,
+                keptWindowCount: existingWindows.count,
+                shouldSave: false
             )
         }
-        return PreparedStore(windows: captured, keptWindowCount: 0, shouldSave: true)
+        let readableCapture = captured.filter { !unreadBundleIdentifiers.contains($0.bundleIdentifier) }
+        let unreadSaved = existingWindows.filter { unreadBundleIdentifiers.contains($0.bundleIdentifier) }
+        let savedForMerge = existingWindows.filter { !unreadBundleIdentifiers.contains($0.bundleIdentifier) }
+        let merged = LayoutWindowMerge.keepingClosed(saved: savedForMerge, captured: readableCapture)
+        let windows = merged.windows + unreadSaved
+        let kept = merged.keptWindowCount + unreadSaved.count
+        return PreparedStore(windows: windows, keptWindowCount: kept, shouldSave: true)
     }
 }
 
@@ -517,5 +536,82 @@ public struct RestoreSummary: Equatable, Sendable {
         }
         guard parts.count > 1 else { return parts[0] }
         return parts[0] + ". " + parts.dropFirst().joined(separator: ". ")
+    }
+}
+
+/// Assigns `windowIndex` across every process of the same bundle so two
+/// processes that each start at 0 do not collide.
+public enum WindowBundleIndex {
+    public static func reindexing(_ windows: [WindowRecord]) -> [WindowRecord] {
+        var next: [String: Int] = [:]
+        return windows.map { window in
+            var copy = window
+            let index = next[window.bundleIdentifier, default: 0]
+            copy.windowIndex = index
+            next[window.bundleIdentifier] = index + 1
+            return copy
+        }
+    }
+}
+
+public enum SnapshotRestoreGate {
+    /// Snapshots stay paused while Restore is moving windows or the late retry
+    /// is still running, so a capture cannot save unrestored frames.
+    public static func shouldAcceptSnapshots(
+        restoreInFlight: Bool,
+        lateRetryRunning: Bool
+    ) -> Bool {
+        !restoreInFlight && !lateRetryRunning
+    }
+}
+
+public enum LateRetryCancel {
+    /// A display notification that settles on the same key must not cancel the
+    /// retry. Cancel only when a new restore starts or the display key changes.
+    public static func shouldCancel(newRestoreStarting: Bool, displayKeyChanged: Bool) -> Bool {
+        newRestoreStarting || displayKeyChanged
+    }
+}
+
+public enum LateAppLaunchRestore {
+    /// After the 30-second retry, each saved app that still has pending windows
+    /// is restored once when it opens. Apps already handled are left alone.
+    public static func windowsToRestore(
+        launchedBundleIdentifier: String,
+        pending: [WindowRecord],
+        alreadyHandledBundles: Set<String>
+    ) -> [WindowRecord] {
+        guard !launchedBundleIdentifier.isEmpty else { return [] }
+        guard !alreadyHandledBundles.contains(launchedBundleIdentifier) else { return [] }
+        return pending.filter { $0.bundleIdentifier == launchedBundleIdentifier }
+    }
+
+    /// A window the user has already moved since it first appeared is left alone.
+    public static func userHasPlaced(
+        firstSeen: WMRect,
+        current: WMRect,
+        tolerance: Double = RestoreFramePlan.tolerance
+    ) -> Bool {
+        abs(firstSeen.x - current.x) > tolerance
+            || abs(firstSeen.y - current.y) > tolerance
+            || abs(firstSeen.width - current.width) > tolerance
+            || abs(firstSeen.height - current.height) > tolerance
+    }
+}
+
+public enum TimedOutRestore {
+    /// A timed-out app's saved windows stay pending so the retry can try again.
+    public static func windowsStillPending(
+        saved: [WindowRecord],
+        timedOutBundleIdentifiers: Set<String>,
+        matched: [WindowRecord]
+    ) -> [WindowRecord] {
+        let unmatched = LateWindowRetry.windowsToRetry(saved: saved, matched: matched)
+        let timedOut = saved.filter { timedOutBundleIdentifiers.contains($0.bundleIdentifier) }
+        var pending = unmatched
+        for record in timedOut where !pending.contains(record) && !matched.contains(record) {
+            pending.append(record)
+        }
+        return pending
     }
 }

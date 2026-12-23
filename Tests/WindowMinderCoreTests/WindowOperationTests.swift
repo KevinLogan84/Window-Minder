@@ -39,7 +39,7 @@ final class WindowOperationTests: XCTestCase {
         ))
     }
 
-    func testDuplicateBundlesAreScannedOnce() {
+    func testDuplicateBundlesAreAllScanned() {
         let apps = WindowScanFilter.appsToScan(
             [
                 candidate("com.apple.finder", pid: 10),
@@ -49,8 +49,8 @@ final class WindowOperationTests: XCTestCase {
             ],
             ignoredBundleIdentifiers: []
         )
-        XCTAssertEqual(apps.map(\.bundleIdentifier), ["com.apple.finder", "com.apple.Terminal"])
-        XCTAssertEqual(apps.map(\.processIdentifier), [10, 13])
+        XCTAssertEqual(apps.map(\.bundleIdentifier), ["com.apple.finder", "com.apple.finder", "com.apple.Terminal"])
+        XCTAssertEqual(apps.map(\.processIdentifier), [10, 11, 13])
     }
 
     func testAppsToRestoreIncludesHiddenAppsAndFiltersToSavedBundles() {
@@ -74,8 +74,8 @@ final class WindowOperationTests: XCTestCase {
             saved: saved,
             ignoredBundleIdentifiers: ["com.example.ignored"]
         )
-        XCTAssertEqual(apps.map(\.bundleIdentifier), ["com.apple.Safari", "com.apple.finder"])
-        XCTAssertEqual(apps.map(\.processIdentifier), [10, 11])
+        XCTAssertEqual(apps.map(\.bundleIdentifier), ["com.apple.Safari", "com.apple.finder", "com.apple.finder"])
+        XCTAssertEqual(apps.map(\.processIdentifier), [10, 11, 12])
         XCTAssertTrue(WindowScanFilter.appsToRestore([candidate("com.apple.finder", pid: 1)], saved: [], ignoredBundleIdentifiers: []).isEmpty)
     }
 
@@ -117,7 +117,7 @@ final class WindowOperationTests: XCTestCase {
             window(subrole: "AXStandardWindow", title: "No Frame", frame: nil),
         ])
         XCTAssertEqual(classified.map(\.windowIndex), [0, 1, nil, 2, 3])
-        XCTAssertEqual(classified.map(\.includeInStore), [true, false, false, true, false])
+        XCTAssertEqual(classified.map(\.includeInStore), [true, true, false, true, false])
         XCTAssertEqual(classified.map(\.includeInRestore), [true, true, false, true, false])
     }
 
@@ -257,8 +257,8 @@ final class WindowOperationTests: XCTestCase {
     func testEmptyAutomaticCaptureDoesNotEraseASavedLayout() {
         XCTAssertFalse(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 0))
         XCTAssertFalse(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 2))
-        XCTAssertTrue(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 4))
-        XCTAssertTrue(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 5))
+        XCTAssertFalse(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 4))
+        XCTAssertFalse(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 4, capturedWindowCount: 5))
         XCTAssertTrue(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: nil, capturedWindowCount: 0))
         XCTAssertTrue(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: 0, capturedWindowCount: 0))
     }
@@ -443,5 +443,191 @@ final class WindowOperationTests: XCTestCase {
         let missed = WindowRecord(bundleIdentifier: "com.apple.mail", windowTitle: "Inbox", windowIndex: 0, frame: WMRect(x: 0, y: 0, width: 10, height: 10), minimized: false)
         let retry = LateWindowRetry.windowsToRetry(saved: [landed, missed], matched: [landed])
         XCTAssertEqual(retry, [missed])
+    }
+
+    func testEqualCountStoreKeepsUnmatchedSavedWindows() {
+        let saved = [
+            record("com.apple.Safari", "Mail", 0, x: 10),
+            record("com.apple.Safari", "Docs", 1, x: 20),
+            record("com.apple.finder", "Documents", 0, x: 30),
+        ]
+        let captured = [
+            record("com.apple.Safari", "Mail", 0, x: 11),
+            record("com.apple.finder", "Documents", 0, x: 31),
+            record("com.apple.finder", "Downloads", 1, x: 40),
+        ]
+        let prepared = LayoutOverwrite.prepareStore(existing: saved, captured: captured)
+        XCTAssertTrue(prepared.shouldSave)
+        XCTAssertEqual(prepared.keptWindowCount, 1)
+        XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Docs" }?.frame.x, 20)
+        XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Mail" }?.frame.x, 11)
+        XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Downloads" }?.frame.x, 40)
+        XCTAssertEqual(prepared.windows.count, 4)
+    }
+
+    func testSnapshotKeepsAnUnseenSiblingWindow() {
+        let saved = [
+            record("com.apple.Safari", "Mail", 0, x: 10),
+            record("com.apple.Safari", "Docs", 1, x: 20),
+        ]
+        let captured = [
+            record("com.apple.Safari", "Mail", 0, x: 11),
+        ]
+        let merged = SnapshotMerge.merging(saved: saved, captured: captured)
+        XCTAssertEqual(merged.first { $0.windowTitle == "Docs" }?.frame.x, 20)
+        XCTAssertEqual(merged.first { $0.windowTitle == "Mail" }?.frame.x, 11)
+    }
+
+    func testSnapshotsStayPausedUntilTheLateRetryFinishes() {
+        XCTAssertFalse(SnapshotRestoreGate.shouldAcceptSnapshots(restoreInFlight: true, lateRetryRunning: false))
+        XCTAssertFalse(SnapshotRestoreGate.shouldAcceptSnapshots(restoreInFlight: false, lateRetryRunning: true))
+        XCTAssertTrue(SnapshotRestoreGate.shouldAcceptSnapshots(restoreInFlight: false, lateRetryRunning: false))
+        let placed = [record("com.apple.Safari", "Start Page", 0, x: 100)]
+        let unrestored = [record("com.apple.Safari", "Start Page", 0, x: 900)]
+        let preserved = SnapshotMerge.preservingPending(snapshot: unrestored, pending: placed)
+        XCTAssertEqual(preserved.first?.frame.x, 100)
+    }
+
+    func testUnchangedDisplaySignalDoesNotCancelLateRetries() {
+        XCTAssertFalse(LateRetryCancel.shouldCancel(newRestoreStarting: false, displayKeyChanged: false))
+        XCTAssertTrue(LateRetryCancel.shouldCancel(newRestoreStarting: true, displayKeyChanged: false))
+        XCTAssertTrue(LateRetryCancel.shouldCancel(newRestoreStarting: false, displayKeyChanged: true))
+    }
+
+    func testLaunchBaselineUsesTheLastSavedSetupWhenNoSnapshotExists() {
+        let laptop = DisplayDescriptor(
+            uuid: "laptop",
+            frame: WMRect(x: 0, y: 0, width: 1512, height: 982),
+            pixelWidth: 3024,
+            pixelHeight: 1964
+        )
+        let external = DisplayDescriptor(
+            uuid: "external",
+            frame: WMRect(x: 1512, y: 0, width: 2560, height: 1440),
+            pixelWidth: 3840,
+            pixelHeight: 2160
+        )
+        let saved = SavedLayout(
+            version: SavedLayout.currentVersion,
+            key: "desk",
+            savedAt: Date(timeIntervalSince1970: 10),
+            displays: [laptop, external],
+            windows: [record("com.apple.finder", "Documents", 0, x: 10)]
+        )
+        let baseline = LaunchDisplayBaseline.displays(snapshotDisplays: nil, savedLayoutsNewestFirst: [saved])
+        XCTAssertEqual(baseline.count, 2)
+        XCTAssertTrue(
+            DisplaySubset.isStrictSubset(
+                current: LaunchDisplayBaseline.tokens(from: [laptop]),
+                of: LaunchDisplayBaseline.tokens(from: baseline)
+            )
+        )
+        XCTAssertEqual(
+            LaunchDisplayBaseline.displays(snapshotDisplays: [laptop], savedLayoutsNewestFirst: [saved]).map(\.uuid),
+            ["laptop"]
+        )
+    }
+
+    func testMinimizedWindowIsStoredAndRestoreLeavesItMinimized() {
+        let classified = WindowCaptureRules.classify([
+            window(subrole: "AXStandardWindow", title: "Safari", minimized: true),
+        ])
+        XCTAssertEqual(classified.first?.includeInStore, true)
+        let saved = WindowRecord(
+            bundleIdentifier: "com.apple.Safari",
+            windowTitle: "Safari",
+            windowIndex: 0,
+            frame: WMRect(x: 10, y: 10, width: 100, height: 80),
+            minimized: true
+        )
+        let captured = [saved]
+        let prepared = LayoutOverwrite.prepareStore(
+            existing: [
+                WindowRecord(
+                    bundleIdentifier: "com.apple.Safari",
+                    windowTitle: "Safari",
+                    windowIndex: 0,
+                    frame: WMRect(x: 10, y: 10, width: 100, height: 80),
+                    minimized: false
+                ),
+            ],
+            captured: captured
+        )
+        XCTAssertEqual(prepared.windows.first?.minimized, true)
+        XCTAssertEqual(
+            RestoreFramePlan.action(savedMinimized: true, liveMinimized: true, liveFullscreen: false),
+            .skipMinimized
+        )
+    }
+
+    func testWindowsFromTwoProcessesOfOneBundleAreReindexed() {
+        let windows = [
+            record("com.apple.finder", "Documents", 0, x: 10),
+            record("com.apple.finder", "Downloads", 0, x: 20),
+        ]
+        let reindexed = WindowBundleIndex.reindexing(windows)
+        XCTAssertEqual(reindexed.map(\.windowIndex), [0, 1])
+        XCTAssertEqual(Set(reindexed.map(\.windowTitle)), ["Documents", "Downloads"])
+    }
+
+    func testAppOpenedAfterRetryRestoresOnceAndSkipsAWindowTheUserPlaced() {
+        let pending = [
+            record("com.apple.Safari", "Start Page", 0, x: 100),
+            record("com.apple.finder", "Documents", 0, x: 200),
+        ]
+        XCTAssertEqual(
+            LateAppLaunchRestore.windowsToRestore(
+                launchedBundleIdentifier: "com.apple.Safari",
+                pending: pending,
+                alreadyHandledBundles: []
+            ).map(\.windowTitle),
+            ["Start Page"]
+        )
+        XCTAssertTrue(
+            LateAppLaunchRestore.windowsToRestore(
+                launchedBundleIdentifier: "com.apple.Safari",
+                pending: pending,
+                alreadyHandledBundles: ["com.apple.Safari"]
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            LateAppLaunchRestore.userHasPlaced(
+                firstSeen: WMRect(x: 40, y: 40, width: 100, height: 80),
+                current: WMRect(x: 300, y: 40, width: 100, height: 80)
+            )
+        )
+        XCTAssertFalse(
+            LateAppLaunchRestore.userHasPlaced(
+                firstSeen: WMRect(x: 40, y: 40, width: 100, height: 80),
+                current: WMRect(x: 41, y: 40, width: 100, height: 80)
+            )
+        )
+    }
+
+    func testTimedOutStoreKeepsUnreadAppWindowsWhenTheCountDoesNotDrop() {
+        let saved = [
+            record("com.apple.Safari", "Start Page", 0, x: 100),
+            record("com.apple.finder", "Documents", 0, x: 200),
+            record("com.apple.finder", "Downloads", 1, x: 300),
+        ]
+        let captured = [
+            record("com.apple.finder", "Documents", 0, x: 201),
+            record("com.apple.finder", "Downloads", 1, x: 301),
+            record("com.apple.Terminal", "Term", 0, x: 400),
+        ]
+        let prepared = LayoutOverwrite.prepareStore(
+            existing: saved,
+            captured: captured,
+            unreadBundleIdentifiers: ["com.apple.Safari"]
+        )
+        XCTAssertEqual(prepared.windows.first { $0.bundleIdentifier == "com.apple.Safari" }?.frame.x, 100)
+        XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Documents" }?.frame.x, 201)
+        let pending = TimedOutRestore.windowsStillPending(
+            saved: saved,
+            timedOutBundleIdentifiers: ["com.apple.Safari"],
+            matched: captured.filter { $0.bundleIdentifier == "com.apple.finder" }
+        )
+        XCTAssertEqual(pending.filter { $0.bundleIdentifier == "com.apple.Safari" }.map(\.windowTitle), ["Start Page"])
+        XCTAssertTrue(pending.contains { $0.bundleIdentifier == "com.apple.Safari" })
     }
 }
