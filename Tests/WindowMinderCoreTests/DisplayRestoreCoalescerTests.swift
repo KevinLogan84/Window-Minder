@@ -447,6 +447,40 @@ final class DisplayRestoreCoalescerTests: XCTestCase {
         XCTAssertEqual(coalescer.lastDecisionReason, .wakeRestore)
     }
 
+    func testLaunchWaitsWhenCurrentScreensAreASubsetOfTheLastSavedSetup() {
+        var script = Script()
+        script.signal(.launch, at: 0)
+        let waiting = script.settle(
+            at: DisplayRestoreTiming.debounce,
+            key: "laptop",
+            hasLayout: true,
+            keyChanged: true,
+            currentTokens: ["built-in"],
+            preWakeTokens: ["built-in", "lu28r55"],
+            preWakeHasSavedLayout: true
+        )
+        guard case .waitForDisplays = waiting else {
+            return XCTFail("Launch should wait for the missing display, got \(waiting)")
+        }
+        XCTAssertEqual(script.restores, [])
+        XCTAssertEqual(script.coalescer.lastDecisionReason, .waitingForMissingDisplay)
+    }
+
+    func testLaunchWithoutASavedBaselineRestoresTheLaptopLayout() {
+        var script = Script()
+        script.signal(.launch, at: 0)
+        let decision = script.settle(
+            at: DisplayRestoreTiming.debounce,
+            key: "laptop",
+            hasLayout: true,
+            keyChanged: true,
+            currentTokens: ["built-in"],
+            preWakeTokens: [],
+            preWakeHasSavedLayout: false
+        )
+        XCTAssertEqual(decision, .restore(key: "laptop", generation: script.generation))
+    }
+
     func testDisplayChangeThatIsNotAWakeSubsetRestoresImmediately() {
         var script = Script()
         script.signal(.displayChange, at: 0)

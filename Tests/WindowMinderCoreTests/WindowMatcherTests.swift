@@ -331,6 +331,192 @@ final class WindowMatcherTests: XCTestCase {
         XCTAssertEqual(retryMatches[0].live.windowIndex, 1)
     }
 
+    func testRenamedWindowMovedFarStillRestoresByIndex() {
+        let saved = [window("com.apple.Safari", "Inbox", 0, x: 100)]
+        let live = [window("com.apple.Safari", "News", 0, x: 1800)]
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.saved.windowTitle, "Inbox")
+        XCTAssertEqual(matches.first?.live.windowTitle, "News")
+        XCTAssertEqual(matches.first?.saved.frame.x, 100)
+    }
+
+    func testTwoRenamedWindowsMovedFarStillRestore() {
+        let saved = [
+            window("com.apple.Safari", "Inbox", 0, x: 100),
+            window("com.apple.Safari", "Calendar", 1, x: 900),
+        ]
+        let live = [
+            window("com.apple.Safari", "News", 0, x: 1800),
+            window("com.apple.Safari", "Mail", 1, x: 1860),
+        ]
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.live.windowTitle, "News")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.windowTitle, "Mail")
+    }
+
+    func testRetryAndLateLaunchRestoreRenamedWindowsMovedFar() {
+        let saved = [window("com.apple.Safari", "Inbox", 0, x: 100)]
+        let live = [LiveWindow(record: window("com.apple.Safari", "News", 0, x: 1800))]
+        let retry = LateWindowRetry.matchPending(pending: saved, settled: [], live: live)
+        XCTAssertEqual(retry.count, 1)
+        XCTAssertEqual(retry.first?.saved.windowTitle, "Inbox")
+        XCTAssertEqual(retry.first?.live.windowTitle, "News")
+
+        let launch = LateAppLaunchRestore.windowsToRestore(
+            launchedBundleIdentifier: "com.apple.Safari",
+            pending: saved,
+            alreadyHandledBundles: []
+        )
+        let launchMatches = WindowMatcher.match(saved: launch, live: live.map(\.record))
+        XCTAssertEqual(launchMatches.count, 1)
+        XCTAssertEqual(launchMatches.first?.live.windowTitle, "News")
+
+        let twoSaved = [
+            window("com.apple.Safari", "Inbox", 0, x: 100),
+            window("com.apple.Safari", "Calendar", 1, x: 900),
+        ]
+        let twoLive = [
+            LiveWindow(record: window("com.apple.Safari", "News", 0, x: 1800)),
+            LiveWindow(record: window("com.apple.Safari", "Mail", 1, x: 1860)),
+        ]
+        let twoRetry = LateWindowRetry.matchPending(pending: twoSaved, settled: [], live: twoLive)
+        XCTAssertEqual(twoRetry.count, 2)
+        XCTAssertEqual(twoRetry.first { $0.saved.windowTitle == "Inbox" }?.live.windowTitle, "News")
+        XCTAssertEqual(twoRetry.first { $0.saved.windowTitle == "Calendar" }?.live.windowTitle, "Mail")
+    }
+
+    func testRenamedSiblingRestoresByIndexWhenAnotherTitleStillMatches() {
+        let saved = [
+            window("com.apple.Safari", "Inbox", 0, x: 100),
+            window("com.apple.Safari", "News", 1, x: 900),
+        ]
+        let live = [
+            window("com.apple.Safari", "Inbox", 0, x: 1800),
+            window("com.apple.Safari", "Sports", 1, x: 1900),
+        ]
+        assertInboxAndNewsRestore(saved: saved, live: live)
+    }
+
+    func testNearestFrameDoesNotSwapWindowsMovedFar() {
+        let saved = [
+            window("com.apple.Safari", "Alpha", 0, x: 100),
+            window("com.apple.Safari", "Beta", 1, x: 2000),
+        ]
+        let live = [
+            window("com.apple.Safari", "Alpha renamed", 0, x: 900),
+            window("com.apple.Safari", "Beta renamed", 1, x: 850),
+        ]
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Alpha" }?.live.windowIndex, 0)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Beta" }?.live.windowIndex, 1)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Alpha" }?.saved.frame.x, 100)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Beta" }?.saved.frame.x, 2000)
+
+        let retry = LateWindowRetry.matchPending(
+            pending: saved,
+            settled: [],
+            live: live.map { LiveWindow(record: $0) }
+        )
+        XCTAssertEqual(retry.first { $0.saved.windowTitle == "Alpha" }?.live.windowIndex, 0)
+        XCTAssertEqual(retry.first { $0.saved.windowTitle == "Beta" }?.live.windowIndex, 1)
+
+        let launch = LateAppLaunchRestore.windowsToRestore(
+            launchedBundleIdentifier: "com.apple.Safari",
+            pending: saved,
+            alreadyHandledBundles: []
+        )
+        let launchMatches = WindowMatcher.match(saved: launch, live: live)
+        XCTAssertEqual(launchMatches.first { $0.saved.windowTitle == "Alpha" }?.live.windowIndex, 0)
+        XCTAssertEqual(launchMatches.first { $0.saved.windowTitle == "Beta" }?.live.windowIndex, 1)
+    }
+
+    func testSurvivingWindowsKeepTheirSavedFramesWhenIndexOrderIsUnchanged() {
+        var failures: [String] = []
+        for windowCount in 1...4 {
+            for mask in 0..<(1 << windowCount) {
+                let saved = (0..<windowCount).map { index in
+                    window("com.apple.Safari", "Saved \(index)", index, x: Double(100 + index * 400))
+                }
+                var live: [WindowRecord] = []
+                var survivors: [WindowRecord] = []
+                for index in 0..<windowCount {
+                    let closed = (mask & (1 << index)) != 0
+                    if closed { continue }
+                    let renamed = index % 2 == 1
+                    let moved = index % 2 == 0
+                    let title = renamed ? "Live \(index)" : "Saved \(index)"
+                    let x = moved ? Double(1800 + index * 40) : Double(100 + index * 400)
+                    live.append(window("com.apple.Safari", title, index, x: x))
+                    survivors.append(saved[index])
+                }
+                if survivors.count < windowCount {
+                    let newIndex = (0..<windowCount).first { (mask & (1 << $0)) != 0 } ?? windowCount
+                    live.append(window("com.apple.Safari", "Brand New", newIndex, x: 2400))
+                }
+                let matches = WindowMatcher.match(saved: saved, live: live)
+                for survivor in survivors {
+                    guard let match = matches.first(where: { $0.saved.windowTitle == survivor.windowTitle }) else {
+                        failures.append("count \(windowCount) mask \(mask) missed \(survivor.windowTitle)")
+                        continue
+                    }
+                    if match.saved.frame != survivor.frame {
+                        failures.append("count \(windowCount) mask \(mask) swapped \(survivor.windowTitle)")
+                    }
+                    let expected = live.first { $0.windowIndex == survivor.windowIndex && $0.windowTitle != "Brand New" }
+                    if match.live.windowTitle != expected?.windowTitle {
+                        failures.append("count \(windowCount) mask \(mask) \(survivor.windowTitle) -> \(match.live.windowTitle)")
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "; "))
+    }
+
+    private func assertInboxAndNewsRestore(saved: [WindowRecord], live: [WindowRecord]) {
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.live.windowTitle, "Inbox")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "News" }?.live.windowTitle, "Sports")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "News" }?.saved.frame.x, 900)
+
+        let retry = LateWindowRetry.matchPending(
+            pending: saved,
+            settled: [],
+            live: live.map { LiveWindow(record: $0) }
+        )
+        XCTAssertEqual(retry.count, 2)
+        XCTAssertEqual(retry.first { $0.saved.windowTitle == "News" }?.live.windowTitle, "Sports")
+
+        let launch = LateAppLaunchRestore.windowsToRestore(
+            launchedBundleIdentifier: "com.apple.Safari",
+            pending: saved,
+            alreadyHandledBundles: []
+        )
+        let launchMatches = WindowMatcher.match(saved: launch, live: live)
+        XCTAssertEqual(launchMatches.count, 2)
+        XCTAssertEqual(launchMatches.first { $0.saved.windowTitle == "News" }?.live.windowTitle, "Sports")
+    }
+
+    func testReorderedTitleChangesMatchByNearestFrame() {
+        let saved = [
+            window("com.apple.Safari", "Inbox", 0, x: 10),
+            window("com.apple.Safari", "Calendar", 1, x: 800),
+        ]
+        let live = [
+            window("com.apple.Safari", "Calendar — today", 0, x: 800),
+            window("com.apple.Safari", "Inbox — 3", 1, x: 10),
+        ]
+        let matches = WindowMatcher.match(saved: saved, live: live)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.live.windowTitle, "Inbox — 3")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Inbox" }?.saved.frame.x, 10)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.windowTitle, "Calendar — today")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.frame.x, 800)
+    }
+
     private func window(_ bundle: String, _ title: String, _ index: Int, x: Double = 0) -> WindowRecord {
         WindowRecord(
             bundleIdentifier: bundle,

@@ -20,6 +20,9 @@ struct AXCaptureReport: Sendable {
     var windows: [WindowRecord]
     var appsScanned: Int
     var appsTimedOut: Int
+    var timedOutBundleIdentifiers: Set<String>
+    var runningBundleIdentifiers: Set<String>
+    var unseenWindowCountByBundle: [String: Int]
     var elapsedMilliseconds: Int
 }
 
@@ -82,18 +85,31 @@ enum AXWindowWork {
         let results = mapAppsSync(targets) { target in
             captureApp(target, primaryHeight: primaryHeight, timeout: timeout)
         }
-        let windows = results.flatMap(\.windows).sorted { lhs, rhs in
-            if lhs.bundleIdentifier != rhs.bundleIdentifier {
-                return lhs.bundleIdentifier < rhs.bundleIdentifier
+        let windows = WindowBundleIndex.reindexing(
+            results.flatMap(\.windows).sorted { lhs, rhs in
+                if lhs.bundleIdentifier != rhs.bundleIdentifier {
+                    return lhs.bundleIdentifier < rhs.bundleIdentifier
+                }
+                if lhs.windowIndex != rhs.windowIndex {
+                    return lhs.windowIndex < rhs.windowIndex
+                }
+                return lhs.windowTitle < rhs.windowTitle
             }
-            if lhs.windowIndex != rhs.windowIndex {
-                return lhs.windowIndex < rhs.windowIndex
+        )
+        let scannedBundles = Set(targets.map(\.bundleIdentifier))
+        var answeredBundles = Set<String>()
+        var timedOutBundles = Set<String>()
+        for result in results {
+            if result.timedOut {
+                timedOutBundles.insert(result.bundleIdentifier)
+            } else {
+                answeredBundles.insert(result.bundleIdentifier)
             }
-            return lhs.windowTitle < rhs.windowTitle
         }
-        let timedOut = results.reduce(0) { $0 + ($1.timedOut ? 1 : 0) }
+        timedOutBundles.subtract(answeredBundles)
+        let timedOut = timedOutBundles.count
         let elapsed = elapsedMilliseconds(since: started)
-        let scanned = targets.count
+        let scanned = scannedBundles.count
         let stored = windows.count
         if trace == .store {
             windowLogger.info(
@@ -104,10 +120,26 @@ enum AXWindowWork {
                 "Snapshot elapsedMs=\(elapsed, privacy: .public) appsScanned=\(scanned, privacy: .public) appsTimedOut=\(timedOut, privacy: .public) windowsStored=\(stored, privacy: .public)"
             )
         }
+        let running = Set(targets.map(\.bundleIdentifier))
+        var capturedCount: [String: Int] = [:]
+        for window in windows {
+            capturedCount[window.bundleIdentifier, default: 0] += 1
+        }
+        var unseen: [String: Int] = [:]
+        let serverCounts = serverDocumentWindowCounts(targets: targets)
+        for bundle in running {
+            unseen[bundle] = ServerWindowCensus.unseenCount(
+                serverCount: serverCounts[bundle, default: 0],
+                capturedCount: capturedCount[bundle, default: 0]
+            )
+        }
         return AXCaptureReport(
             windows: windows,
-            appsScanned: targets.count,
+            appsScanned: scanned,
             appsTimedOut: timedOut,
+            timedOutBundleIdentifiers: timedOutBundles,
+            runningBundleIdentifiers: running,
+            unseenWindowCountByBundle: unseen,
             elapsedMilliseconds: elapsed
         )
     }
@@ -155,9 +187,11 @@ enum AXWindowWork {
         if !relevantTargets.isEmpty {
             setSystemWideTimeoutSync(timeout)
         }
-        let results = mapAppsSync(relevantTargets) { target in
-            restoreApp(
-                target,
+        let grouped = Dictionary(grouping: relevantTargets, by: \.bundleIdentifier)
+        let bundles = grouped.keys.sorted()
+        let results = mapBundlesSync(bundles) { bundle in
+            restoreBundle(
+                grouped[bundle] ?? [],
                 saved: saved,
                 alreadySettled: alreadySettled,
                 ignoredBundleIdentifiers: ignored,
@@ -182,7 +216,7 @@ enum AXWindowWork {
         let matchedSaved = results.flatMap(\.matchedSaved)
         let failedSaved = results.flatMap(\.failedSaved)
         windowLogger.notice(
-            "Restore elapsedMs=\(elapsed, privacy: .public) appsScanned=\(relevantTargets.count, privacy: .public) appsTimedOut=\(summary.unresponsiveAppCount, privacy: .public) restored=\(summary.restored, privacy: .public) skipped=\(summary.skipped, privacy: .public) failed=\(summary.failed, privacy: .public) matched=\(matchedSaved.count, privacy: .public)"
+            "Restore elapsedMs=\(elapsed, privacy: .public) appsScanned=\(scanned.count, privacy: .public) appsTimedOut=\(summary.unresponsiveAppCount, privacy: .public) restored=\(summary.restored, privacy: .public) skipped=\(summary.skipped, privacy: .public) failed=\(summary.failed, privacy: .public) matched=\(matchedSaved.count, privacy: .public)"
         )
         return AXRestoreReport(
             summary: summary,
@@ -194,6 +228,7 @@ enum AXWindowWork {
     }
 
     private struct AppCapture: Sendable {
+        var bundleIdentifier: String
         var windows: [WindowRecord]
         var timedOut: Bool
     }
@@ -217,7 +252,7 @@ enum AXWindowWork {
             windowLogger.error(
                 "Accessibility timed out bundle=\(target.bundleIdentifier, privacy: .public) pid=\(target.processIdentifier, privacy: .public)"
             )
-            return AppCapture(windows: [], timedOut: true)
+            return AppCapture(bundleIdentifier: target.bundleIdentifier, windows: [], timedOut: true)
         case .windows(let elements):
             let attributes = elements.map { copyWindowAttributes($0, timeout: timeout) }
             let classified = WindowCaptureRules.classify(attributes)
@@ -231,26 +266,27 @@ enum AXWindowWork {
                         windowTitle: item.attributes.title,
                         windowIndex: index,
                         frame: cocoa,
-                        minimized: false
+                        minimized: item.attributes.minimized
                     )
                 )
             }
-            return AppCapture(windows: windows, timedOut: false)
+            return AppCapture(bundleIdentifier: target.bundleIdentifier, windows: windows, timedOut: false)
         }
     }
 
-    private static func restoreApp(
-        _ target: ScanCandidate,
+    private static func restoreBundle(
+        _ targets: [ScanCandidate],
         saved: [WindowRecord],
         alreadySettled: [WindowRecord],
         ignoredBundleIdentifiers: Set<String>,
         primaryHeight: Double,
         timeout: Float
     ) -> AppRestore {
-        let savedForApp = saved.filter { $0.bundleIdentifier == target.bundleIdentifier }
-        guard !savedForApp.isEmpty else {
+        let bundleIdentifier = targets.first?.bundleIdentifier ?? ""
+        let savedForApp = saved.filter { $0.bundleIdentifier == bundleIdentifier }
+        guard !savedForApp.isEmpty, !targets.isEmpty else {
             return AppRestore(
-                bundleIdentifier: target.bundleIdentifier,
+                bundleIdentifier: bundleIdentifier,
                 restored: 0,
                 skipped: 0,
                 failed: 0,
@@ -260,17 +296,50 @@ enum AXWindowWork {
                 failedSaved: []
             )
         }
-        let settledForApp = alreadySettled.filter { $0.bundleIdentifier == target.bundleIdentifier }
-        let app = AXUIElementCreateApplication(target.processIdentifier)
-        setTimeout(app, timeout)
-        switch copyWindows(of: app) {
-        case .timedOut:
-            windowLogger.error(
-                "Accessibility timed out bundle=\(target.bundleIdentifier, privacy: .public) pid=\(target.processIdentifier, privacy: .public)"
-            )
+        let settledForApp = alreadySettled.filter { $0.bundleIdentifier == bundleIdentifier }
+        var live: [(window: LiveWindow, element: AXUIElement, fullscreen: Bool)] = []
+        var timedOutProcesses = 0
+        var answeredProcesses = 0
+        var apps: [AXUIElement] = []
+        for target in targets {
+            let app = AXUIElementCreateApplication(target.processIdentifier)
+            setTimeout(app, timeout)
+            apps.append(app)
+            switch copyWindows(of: app) {
+            case .timedOut:
+                timedOutProcesses += 1
+                windowLogger.error(
+                    "Accessibility timed out bundle=\(target.bundleIdentifier, privacy: .public) pid=\(target.processIdentifier, privacy: .public)"
+                )
+            case .windows(let elements):
+                answeredProcesses += 1
+                let attributes = elements.map { copyWindowAttributes($0, timeout: timeout) }
+                let classified = WindowCaptureRules.classify(attributes)
+                for (offset, item) in classified.enumerated() where item.includeInRestore {
+                    guard item.windowIndex != nil, offset < elements.count else { continue }
+                    let frame = item.attributes.frame ?? WMRect(x: 0, y: 0, width: 0, height: 0)
+                    let cocoa = CoordinateConverter.cocoaFrame(fromAccessibility: frame, primaryHeight: primaryHeight)
+                    let record = WindowRecord(
+                        bundleIdentifier: target.bundleIdentifier,
+                        windowTitle: item.attributes.title,
+                        windowIndex: live.count,
+                        frame: cocoa,
+                        minimized: item.attributes.minimized
+                    )
+                    let window = LiveWindow(
+                        record: record,
+                        processIdentifier: target.processIdentifier,
+                        role: item.attributes.role,
+                        subrole: item.attributes.subrole
+                    )
+                    live.append((window: window, element: elements[offset], fullscreen: item.attributes.fullscreen))
+                }
+            }
+        }
+        if answeredProcesses == 0, timedOutProcesses > 0 {
             let skipped = savedForApp.filter { !ignoredBundleIdentifiers.contains($0.bundleIdentifier) }.count
             return AppRestore(
-                bundleIdentifier: target.bundleIdentifier,
+                bundleIdentifier: bundleIdentifier,
                 restored: 0,
                 skipped: skipped,
                 failed: 0,
@@ -279,125 +348,105 @@ enum AXWindowWork {
                 matchedSaved: [],
                 failedSaved: []
             )
-        case .windows(let elements):
-            let attributes = elements.map { copyWindowAttributes($0, timeout: timeout) }
-            let classified = WindowCaptureRules.classify(attributes)
-            var live: [(window: LiveWindow, element: AXUIElement, fullscreen: Bool)] = []
-            for (offset, item) in classified.enumerated() where item.includeInRestore {
-                guard let index = item.windowIndex, offset < elements.count else { continue }
-                let frame = item.attributes.frame ?? WMRect(x: 0, y: 0, width: 0, height: 0)
-                let cocoa = CoordinateConverter.cocoaFrame(fromAccessibility: frame, primaryHeight: primaryHeight)
-                let record = WindowRecord(
-                    bundleIdentifier: target.bundleIdentifier,
-                    windowTitle: item.attributes.title,
-                    windowIndex: index,
-                    frame: cocoa,
-                    minimized: item.attributes.minimized
-                )
-                let window = LiveWindow(
-                    record: record,
-                    processIdentifier: target.processIdentifier,
-                    role: item.attributes.role,
-                    subrole: item.attributes.subrole
-                )
-                live.append((window: window, element: elements[offset], fullscreen: item.attributes.fullscreen))
-            }
-            let matches: [WindowMatch]
-            if settledForApp.isEmpty {
-                matches = WindowMatcher.match(
-                    saved: savedForApp,
-                    live: live.map(\.window),
-                    ignoredBundleIdentifiers: ignoredBundleIdentifiers
-                )
-            } else {
-                matches = LateWindowRetry.matchPending(
-                    pending: savedForApp,
-                    settled: settledForApp,
-                    live: live.map(\.window),
-                    ignoredBundleIdentifiers: ignoredBundleIdentifiers
-                )
-            }
-            // With AXEnhancedUserInterface on (VoiceOver, some window tools, Chromium and
-            // Electron apps), the app animates moves and answers with stale frames, so the
-            // window lands short of its target. Turn it off only while moving windows.
-            let enhancedUI = matches.isEmpty ? nil : boolAttribute("AXEnhancedUserInterface", of: app)
-            if enhancedUI == true {
-                _ = setBoolean(false, attribute: "AXEnhancedUserInterface", on: app)
-            }
-            defer {
-                if enhancedUI == true {
-                    _ = setBoolean(true, attribute: "AXEnhancedUserInterface", on: app)
-                }
-            }
-            var pool = live
-            var restored = 0
-            var failed = 0
-            var skipped = 0
-            // Only windows that landed are done. One that could not be moved, or that
-            // ended up somewhere else, stays pending so the next pass tries it again.
-            var settled: [WindowRecord] = []
-            var failedSaved: [WindowRecord] = []
-            for match in matches {
-                guard let found = pool.firstIndex(where: { candidate in
-                    candidate.window.record.bundleIdentifier == match.live.bundleIdentifier
-                        && candidate.window.record.windowIndex == match.live.windowIndex
-                        && candidate.window.record.windowTitle == match.live.windowTitle
-                        && candidate.window.record.minimized == match.live.minimized
-                }) else {
-                    failed += 1
-                    failedSaved.append(match.saved)
-                    continue
-                }
-                let liveWindow = pool.remove(at: found)
-                let action = RestoreFramePlan.action(
-                    savedMinimized: match.saved.minimized,
-                    liveMinimized: match.live.minimized,
-                    liveFullscreen: liveWindow.fullscreen
-                )
-                switch action {
-                case .skipMinimized:
-                    skipped += 1
-                    settled.append(match.saved)
-                case .move(let exitFullscreen, let unminimize):
-                    let landing = apply(
-                        frame: match.saved.frame,
-                        to: liveWindow.element,
-                        primaryHeight: primaryHeight,
-                        exitFullscreen: exitFullscreen,
-                        unminimize: unminimize
-                    )
-                    switch landing {
-                    case .exact, .positionOnly:
-                        restored += 1
-                        settled.append(match.saved)
-                    case .missed:
-                        failed += 1
-                        failedSaved.append(match.saved)
-                        windowLogger.error(
-                            "Could not move \(match.live.bundleIdentifier, privacy: .public) window \(match.live.windowIndex, privacy: .public)"
-                        )
-                    }
-                }
-            }
-            let eligible = savedForApp.filter { !ignoredBundleIdentifiers.contains($0.bundleIdentifier) }.count
-            let notPresent = max(eligible - matches.count, 0)
-            if notPresent > 0 {
-                windowLogger.info(
-                    "Skipped \(notPresent, privacy: .public) windows not present yet bundle=\(target.bundleIdentifier, privacy: .public)"
-                )
-            }
-            skipped += notPresent
-            return AppRestore(
-                bundleIdentifier: target.bundleIdentifier,
-                restored: restored,
-                skipped: skipped,
-                failed: failed,
-                timedOut: false,
-                sawWindows: !live.isEmpty,
-                matchedSaved: settled,
-                failedSaved: failedSaved
+        }
+        let matches: [WindowMatch]
+        if settledForApp.isEmpty {
+            matches = WindowMatcher.match(
+                saved: savedForApp,
+                live: live.map(\.window),
+                ignoredBundleIdentifiers: ignoredBundleIdentifiers
+            )
+        } else {
+            matches = LateWindowRetry.matchPending(
+                pending: savedForApp,
+                settled: settledForApp,
+                live: live.map(\.window),
+                ignoredBundleIdentifiers: ignoredBundleIdentifiers
             )
         }
+        // With AXEnhancedUserInterface on (VoiceOver, some window tools, Chromium and
+        // Electron apps), the app animates moves and answers with stale frames, so the
+        // window lands short of its target. Turn it off only while moving windows.
+        var enhancedApps: [AXUIElement] = []
+        if !matches.isEmpty {
+            for app in apps where boolAttribute("AXEnhancedUserInterface", of: app) == true {
+                _ = setBoolean(false, attribute: "AXEnhancedUserInterface", on: app)
+                enhancedApps.append(app)
+            }
+        }
+        defer {
+            for app in enhancedApps {
+                _ = setBoolean(true, attribute: "AXEnhancedUserInterface", on: app)
+            }
+        }
+        var pool = live
+        var restored = 0
+        var failed = 0
+        var skipped = 0
+        // Only windows that landed are done. One that could not be moved, or that
+        // ended up somewhere else, stays pending so the next pass tries it again.
+        var settled: [WindowRecord] = []
+        var failedSaved: [WindowRecord] = []
+        for match in matches {
+            guard let found = pool.firstIndex(where: { candidate in
+                candidate.window.record.bundleIdentifier == match.live.bundleIdentifier
+                    && candidate.window.record.windowIndex == match.live.windowIndex
+                    && candidate.window.record.windowTitle == match.live.windowTitle
+                    && candidate.window.record.minimized == match.live.minimized
+            }) else {
+                failed += 1
+                failedSaved.append(match.saved)
+                continue
+            }
+            let liveWindow = pool.remove(at: found)
+            let action = RestoreFramePlan.action(
+                savedMinimized: match.saved.minimized,
+                liveMinimized: match.live.minimized,
+                liveFullscreen: liveWindow.fullscreen
+            )
+            switch action {
+            case .skipMinimized:
+                skipped += 1
+                settled.append(match.saved)
+            case .move(let exitFullscreen, let unminimize):
+                let landing = apply(
+                    frame: match.saved.frame,
+                    to: liveWindow.element,
+                    primaryHeight: primaryHeight,
+                    exitFullscreen: exitFullscreen,
+                    unminimize: unminimize
+                )
+                switch landing {
+                case .exact, .positionOnly:
+                    restored += 1
+                    settled.append(match.saved)
+                case .missed:
+                    failed += 1
+                    failedSaved.append(match.saved)
+                    windowLogger.error(
+                        "Could not move \(match.live.bundleIdentifier, privacy: .public) window \(match.live.windowIndex, privacy: .public)"
+                    )
+                }
+            }
+        }
+        let eligible = savedForApp.filter { !ignoredBundleIdentifiers.contains($0.bundleIdentifier) }.count
+        let notPresent = max(eligible - matches.count, 0)
+        if notPresent > 0 {
+            windowLogger.info(
+                "Skipped \(notPresent, privacy: .public) windows not present yet bundle=\(bundleIdentifier, privacy: .public)"
+            )
+        }
+        skipped += notPresent
+        return AppRestore(
+            bundleIdentifier: bundleIdentifier,
+            restored: restored,
+            skipped: skipped,
+            failed: failed,
+            timedOut: timedOutProcesses > 0 && answeredProcesses == 0,
+            sawWindows: !live.isEmpty,
+            matchedSaved: settled,
+            failedSaved: failedSaved
+        )
     }
 
     /// Writes the frame, reads it back, and writes again while it is off.
@@ -483,17 +532,31 @@ enum AXWindowWork {
         _ targets: [ScanCandidate],
         _ body: @escaping (ScanCandidate) -> T
     ) -> [T] {
-        guard !targets.isEmpty else { return [] }
+        mapSync(targets, body)
+    }
+
+    private static func mapBundlesSync<T>(
+        _ bundles: [String],
+        _ body: @escaping (String) -> T
+    ) -> [T] {
+        mapSync(bundles, body)
+    }
+
+    private static func mapSync<Item, T>(
+        _ items: [Item],
+        _ body: @escaping (Item) -> T
+    ) -> [T] {
+        guard !items.isEmpty else { return [] }
         let queue = DispatchQueue(label: "com.kevinlogan.WindowMinder.ax", attributes: .concurrent)
         let group = DispatchGroup()
         let lock = NSLock()
         let slots = DispatchSemaphore(value: WindowScanPlan.maxConcurrentApps)
-        let results = AXResultBox<T>(count: targets.count)
-        for (index, target) in targets.enumerated() {
+        let results = AXResultBox<T>(count: items.count)
+        for (index, item) in items.enumerated() {
             slots.wait()
             group.enter()
             queue.async {
-                let value = body(target)
+                let value = body(item)
                 lock.lock()
                 results.values[index] = value
                 lock.unlock()
@@ -660,5 +723,28 @@ enum AXWindowWork {
 
     private static func elapsedMilliseconds(since start: Date) -> Int {
         Int((Date().timeIntervalSince(start) * 1_000).rounded())
+    }
+
+    /// Counts and bounds only. Window titles are not read.
+    private static func serverDocumentWindowCounts(targets: [ScanCandidate]) -> [String: Int] {
+        var pidToBundle: [Int: String] = [:]
+        for target in targets {
+            pidToBundle[Int(target.processIdentifier)] = target.bundleIdentifier
+        }
+        guard let info = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return [:]
+        }
+        var counts: [String: Int] = [:]
+        for window in info {
+            let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+            guard let bundle = pidToBundle[pid] else { continue }
+            let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            let bounds = window[kCGWindowBounds as String] as? [String: Any]
+            let width = (bounds?["Width"] as? NSNumber)?.doubleValue ?? 0
+            let height = (bounds?["Height"] as? NSNumber)?.doubleValue ?? 0
+            guard ServerWindowCensus.isPlausibleDocumentWindow(width: width, height: height, layer: layer) else { continue }
+            counts[bundle, default: 0] += 1
+        }
+        return counts
     }
 }

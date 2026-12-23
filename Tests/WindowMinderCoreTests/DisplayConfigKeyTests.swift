@@ -471,6 +471,132 @@ final class DisplayConfigKeyTests: XCTestCase {
         XCTAssertEqual(laptopPlaced, WMRect(x: 2660, y: 80, width: 400, height: 300))
     }
 
+    func testIdenticalSerialZeroPanelsFollowTheUUIDWhenTheySwapSides() {
+        let savedLeft = display(
+            uuid: "PANEL-A",
+            x: 0,
+            width: 1920,
+            height: 1080,
+            pixelsWide: 1920,
+            pixelsHigh: 1080,
+            vendorID: 1111,
+            productID: 2222,
+            serialNumber: 0
+        )
+        let savedRight = display(
+            uuid: "PANEL-B",
+            x: 1920,
+            width: 1920,
+            height: 1080,
+            pixelsWide: 1920,
+            pixelsHigh: 1080,
+            vendorID: 1111,
+            productID: 2222,
+            serialNumber: 0
+        )
+        let currentLeft = display(
+            uuid: "PANEL-B",
+            x: 0,
+            width: 1920,
+            height: 1080,
+            pixelsWide: 1920,
+            pixelsHigh: 1080,
+            vendorID: 1111,
+            productID: 2222,
+            serialNumber: 0
+        )
+        let currentRight = display(
+            uuid: "PANEL-A",
+            x: 1920,
+            width: 1920,
+            height: 1080,
+            pixelsWide: 1920,
+            pixelsHigh: 1080,
+            vendorID: 1111,
+            productID: 2222,
+            serialNumber: 0
+        )
+        XCTAssertEqual(DisplayIdentity.token(for: savedLeft), DisplayIdentity.token(for: savedRight))
+        let onRight = WMRect(x: 2000, y: 40, width: 800, height: 600)
+        let placed = WindowPlacement.frame(
+            onRight,
+            savedDisplays: [savedLeft, savedRight],
+            currentDisplays: [currentLeft, currentRight]
+        )
+        XCTAssertEqual(placed.x, 80)
+        XCTAssertEqual(placed.y, 40)
+    }
+
+    func testLegacyLayoutIsNotAppliedToDifferentNamedMonitorsOfTheSameSize() {
+        let savedDisplays = [
+            display(uuid: "OLD-1", x: 0, width: 1920, height: 1080, pixelsWide: 1920, pixelsHigh: 1080, name: "Desk Left"),
+            display(uuid: "OLD-2", x: 1920, width: 1920, height: 1080, pixelsWide: 1920, pixelsHigh: 1080, name: "Desk Right"),
+        ]
+        let legacy = layout(
+            key: "legacy-desk",
+            savedAt: Date(timeIntervalSince1970: 10),
+            displays: savedDisplays,
+            title: "Old Desk"
+        )
+        let current = DisplayConfiguration(displays: [
+            display(
+                uuid: "NEW-1",
+                x: 0,
+                width: 1920,
+                height: 1080,
+                pixelsWide: 1920,
+                pixelsHigh: 1080,
+                name: "Office Left",
+                vendorID: 10,
+                productID: 20,
+                serialNumber: 1
+            ),
+            display(
+                uuid: "NEW-2",
+                x: 1920,
+                width: 1920,
+                height: 1080,
+                pixelsWide: 1920,
+                pixelsHigh: 1080,
+                name: "Office Right",
+                vendorID: 11,
+                productID: 21,
+                serialNumber: 2
+            ),
+        ])
+        XCTAssertNil(LayoutCatalog.layout(for: current, in: [legacy]))
+        let sameDeskAfterReboot = DisplayConfiguration(displays: [
+            display(
+                uuid: "NEWER-1",
+                x: 0,
+                width: 1920,
+                height: 1080,
+                pixelsWide: 1920,
+                pixelsHigh: 1080,
+                name: "Desk Left",
+                vendorID: 10,
+                productID: 20,
+                serialNumber: 1
+            ),
+            display(
+                uuid: "NEWER-2",
+                x: 1920,
+                width: 1920,
+                height: 1080,
+                pixelsWide: 1920,
+                pixelsHigh: 1080,
+                name: "Desk Right",
+                vendorID: 11,
+                productID: 21,
+                serialNumber: 2
+            ),
+        ])
+        XCTAssertEqual(
+            LayoutCatalog.layout(for: sameDeskAfterReboot, in: [legacy])?.windows.first?.windowTitle,
+            "Old Desk"
+        )
+    }
+
     func testLegacyDisplayMatchesByGeometryWhenTheUUIDChanged() {
         let saved = display(uuid: "OLD", x: -2560, y: -229, width: 2560, height: 1440, pixelsWide: 3840, pixelsHigh: 2160)
         let current = display(
