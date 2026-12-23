@@ -110,35 +110,35 @@ public enum WindowMatcher {
 
             let stillUnmatched = unmatchedSaved.filter { !matchedByTitle.contains($0) }
             let unusedAtFallback = liveIndexes.filter { !usedLive.contains($0) }
-            // Frames can tell windows apart only when more than one window is still
-            // unmatched on both sides. A single leftover window keeps the index
-            // fallback so a closed window is not paired with a newly opened one.
-            let pairByFrame = stillUnmatched.count >= 2 && unusedAtFallback.count >= 2
-            // Restore must still move a renamed window whose live frame is far from
-            // the saved frame. Only refuse an unrelated leftover after this app
-            // already matched another saved window.
-            let appAlreadyMatched = matches.contains { $0.saved.bundleIdentifier == bundleID }
-            for savedIndex in stillUnmatched {
-                let record = savedWindows[savedIndex]
-                let unused = liveIndexes.filter { !usedLive.contains($0) }
-                guard !unused.isEmpty else { continue }
-                let liveIndex: Int
-                if pairByFrame, let nearest = nearestLiveIndex(
-                    to: record,
-                    among: unused,
+            // Frames are used only when every unmatched live window is still
+            // essentially at a saved frame, as in a reorder. Windows moved far
+            // keep index order, and the pairing does not depend on visit order.
+            if framesAreStrongEvidence(
+                savedIndexes: stillUnmatched,
+                liveIndexes: unusedAtFallback,
+                savedWindows: savedWindows,
+                liveWindows: liveWindows
+            ) {
+                let paired = pairByNearestFrame(
+                    savedIndexes: stillUnmatched,
+                    liveIndexes: unusedAtFallback,
+                    savedWindows: savedWindows,
                     liveWindows: liveWindows
-                ) {
-                    liveIndex = nearest
-                } else {
-                    let candidates = unused
-                        .filter { liveWindows[$0].windowIndex == record.windowIndex }
-                        .filter { live in
-                            !appAlreadyMatched || titlesAreRelated(record.windowTitle, liveWindows[live].windowTitle)
-                        }
-                        .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
-                    guard let fallback = candidates.first else { continue }
-                    liveIndex = fallback
+                )
+                for pair in paired {
+                    matches.append(WindowMatch(saved: savedWindows[pair.saved], live: liveWindows[pair.live]))
+                    usedLive.insert(pair.live)
                 }
+            }
+            let remainingSaved = stillUnmatched.filter { savedIndex in
+                !matches.contains { $0.saved == savedWindows[savedIndex] }
+            }
+            for savedIndex in remainingSaved {
+                let record = savedWindows[savedIndex]
+                let candidates = liveIndexes
+                    .filter { !usedLive.contains($0) && liveWindows[$0].windowIndex == record.windowIndex }
+                    .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
+                guard let liveIndex = candidates.first else { continue }
                 matches.append(WindowMatch(saved: record, live: liveWindows[liveIndex]))
                 usedLive.insert(liveIndex)
             }
@@ -158,41 +158,80 @@ public enum WindowMatcher {
         return WindowCaptureRules.isStandardWindow(role: window.role, subrole: window.subrole)
     }
 
-    /// When titles no longer match, pair by nearest saved frame. Index is used
-    /// only when two live windows are equally close, so a reorder cannot swap them.
-    private static func nearestLiveIndex(
-        to saved: WindowRecord,
-        among liveIndexes: [Int],
+    /// Live windows are still essentially where they were saved. A display move
+    /// of hundreds of points is not strong enough to override index order.
+    private static let strongFrameTolerance: Double = 40
+
+    private static func framesAreStrongEvidence(
+        savedIndexes: [Int],
+        liveIndexes: [Int],
+        savedWindows: [WindowRecord],
         liveWindows: [WindowRecord]
-    ) -> Int? {
-        let scored = liveIndexes.map { index -> (Int, Double) in
-            (index, frameDistance(saved.frame, liveWindows[index].frame))
+    ) -> Bool {
+        guard savedIndexes.count >= 2, liveIndexes.count >= 2 else { return false }
+        for liveIndex in liveIndexes {
+            let live = liveWindows[liveIndex]
+            let nearSaved = savedIndexes.contains { savedIndex in
+                framesAreNear(savedWindows[savedIndex].frame, live.frame)
+            }
+            if !nearSaved { return false }
         }
-        guard let best = scored.map(\.1).min() else { return nil }
-        let closest = scored.filter { abs($0.1 - best) < 0.0001 }
-        if closest.count == 1 {
-            return closest[0].0
+        for savedIndex in savedIndexes {
+            let saved = savedWindows[savedIndex]
+            let nearLive = liveIndexes.contains { liveIndex in
+                framesAreNear(saved.frame, liveWindows[liveIndex].frame)
+            }
+            if !nearLive { return false }
         }
-        if liveIndexes.count == 1 {
-            return liveIndexes[0]
+        return true
+    }
+
+    /// Assigns nearest frames globally, shortest distance first, so the result
+    /// does not depend on the order saved windows are visited.
+    private static func pairByNearestFrame(
+        savedIndexes: [Int],
+        liveIndexes: [Int],
+        savedWindows: [WindowRecord],
+        liveWindows: [WindowRecord]
+    ) -> [(saved: Int, live: Int)] {
+        var candidates: [(saved: Int, live: Int, distance: Double)] = []
+        for savedIndex in savedIndexes {
+            for liveIndex in liveIndexes {
+                candidates.append((
+                    savedIndex,
+                    liveIndex,
+                    frameDistance(savedWindows[savedIndex].frame, liveWindows[liveIndex].frame)
+                ))
+            }
         }
-        return nil
+        candidates.sort { lhs, rhs in
+            if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
+            if lhs.saved != rhs.saved { return lhs.saved < rhs.saved }
+            return lhs.live < rhs.live
+        }
+        var usedSaved = Set<Int>()
+        var usedLive = Set<Int>()
+        var pairs: [(saved: Int, live: Int)] = []
+        for candidate in candidates {
+            if usedSaved.contains(candidate.saved) || usedLive.contains(candidate.live) { continue }
+            usedSaved.insert(candidate.saved)
+            usedLive.insert(candidate.live)
+            pairs.append((candidate.saved, candidate.live))
+        }
+        return pairs
+    }
+
+    private static func framesAreNear(_ saved: WMRect, _ live: WMRect) -> Bool {
+        abs(saved.x - live.x) <= strongFrameTolerance
+            && abs(saved.y - live.y) <= strongFrameTolerance
+            && abs(saved.width - live.width) <= strongFrameTolerance
+            && abs(saved.height - live.height) <= strongFrameTolerance
     }
 
     private static func frameDistance(_ lhs: WMRect, _ rhs: WMRect) -> Double {
         let dx = lhs.x - rhs.x
         let dy = lhs.y - rhs.y
         return dx * dx + dy * dy
-    }
-
-    /// A leftover saved record may follow a renamed window. It must not claim a
-    /// new window whose title is unrelated after this app already matched.
-    private static func titlesAreRelated(_ saved: String, _ live: String) -> Bool {
-        if saved == live { return true }
-        if saved.isEmpty || live.isEmpty { return true }
-        if live.hasPrefix(saved) || saved.hasPrefix(live) { return true }
-        if live.contains(saved) || saved.contains(live) { return true }
-        return false
     }
 }
 

@@ -723,22 +723,23 @@ final class WindowOperationTests: XCTestCase {
     }
 
     func testStaleSavedRecordDoesNotClaimAnUnrelatedNewWindow() {
+        // Restore matches like main: a leftover record can still claim a new
+        // window by index. Store and snapshots prune that leftover once the app
+        // returns a readable window, so the next Restore does not see it.
         let stale = record("com.apple.Safari", "Closed Tab", 1, x: 40)
         let current = record("com.apple.Safari", "Calendar", 0, x: 800)
         let opened = record("com.apple.Safari", "Unrelated", 1, x: 400)
-        let matches = WindowMatcher.match(saved: [current, stale], live: [current, opened])
-        XCTAssertEqual(matches.count, 1)
-        XCTAssertEqual(matches.first?.saved.windowTitle, "Calendar")
-        XCTAssertEqual(matches.first?.live.windowTitle, "Calendar")
-        let retry = LateWindowRetry.matchPending(
-            pending: [stale],
-            settled: [current],
-            live: [
-                LiveWindow(record: current),
-                LiveWindow(record: opened),
-            ]
+        let pruned = LayoutOverwrite.prepareStore(
+            existing: [current, stale],
+            captured: [current, opened],
+            runningBundleIdentifiers: ["com.apple.Safari"]
         )
-        XCTAssertTrue(retry.isEmpty, "retry claimed \(retry.map { $0.live.windowTitle })")
+        XCTAssertNil(pruned.windows.first { $0.windowTitle == "Closed Tab" })
+        let matches = WindowMatcher.match(saved: pruned.windows, live: [current, opened])
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Calendar" }?.live.windowTitle, "Calendar")
+        XCTAssertEqual(matches.first { $0.saved.windowTitle == "Unrelated" }?.saved.frame.x, 400)
+        XCTAssertNil(matches.first { $0.saved.windowTitle == "Closed Tab" })
     }
 
     func testRunningAppWithNoCapturedWindowsKeepsSavedWindows() {
