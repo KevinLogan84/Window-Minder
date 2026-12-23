@@ -128,6 +128,7 @@ public enum WindowMatcher {
                 } else {
                     let candidates = unused
                         .filter { liveWindows[$0].windowIndex == record.windowIndex }
+                        .filter { indexFallbackAllowed(saved: record, live: liveWindows[$0]) }
                         .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
                     guard let fallback = candidates.first else { continue }
                     liveIndex = fallback
@@ -176,6 +177,28 @@ public enum WindowMatcher {
         let dx = lhs.x - rhs.x
         let dy = lhs.y - rhs.y
         return dx * dx + dy * dy
+    }
+
+    /// Index fallback may update a renamed window. It must not let a leftover
+    /// saved record claim a new window whose title and frame are both unrelated.
+    private static func indexFallbackAllowed(saved: WindowRecord, live: WindowRecord) -> Bool {
+        if titlesAreRelated(saved.windowTitle, live.windowTitle) { return true }
+        return framesAreNear(saved.frame, live.frame)
+    }
+
+    private static func titlesAreRelated(_ saved: String, _ live: String) -> Bool {
+        if saved == live { return true }
+        if saved.isEmpty || live.isEmpty { return true }
+        if live.hasPrefix(saved) || saved.hasPrefix(live) { return true }
+        if live.contains(saved) || saved.contains(live) { return true }
+        return false
+    }
+
+    private static func framesAreNear(_ saved: WMRect, _ live: WMRect, tolerance: Double = 80) -> Bool {
+        abs(saved.x - live.x) <= tolerance
+            && abs(saved.y - live.y) <= tolerance
+            && abs(saved.width - live.width) <= tolerance
+            && abs(saved.height - live.height) <= tolerance
     }
 }
 

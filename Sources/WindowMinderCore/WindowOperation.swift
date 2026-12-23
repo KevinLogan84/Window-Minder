@@ -367,11 +367,22 @@ public enum StoreOutcome: Equatable, Sendable {
 
 public enum SnapshotMerge {
     /// Live windows replace the saved windows they match. A saved window that
-    /// Accessibility did not return stays, including a sibling of an app that
-    /// still has another window open, and every window of an app that is not
-    /// running yet.
-    public static func merging(saved: [WindowRecord], captured: [WindowRecord]) -> [WindowRecord] {
-        LayoutWindowMerge.keepingClosed(saved: saved, captured: captured).windows
+    /// Accessibility did not return stays when its app is not running, timed out,
+    /// or the window server still shows more windows than Accessibility returned.
+    public static func merging(
+        saved: [WindowRecord],
+        captured: [WindowRecord],
+        runningBundleIdentifiers: Set<String>? = nil,
+        unreadBundleIdentifiers: Set<String> = [],
+        unseenWindowCountByBundle: [String: Int] = [:]
+    ) -> [WindowRecord] {
+        LayoutWindowMerge.keepingClosed(
+            saved: saved,
+            captured: captured,
+            runningBundleIdentifiers: runningBundleIdentifiers,
+            unreadBundleIdentifiers: unreadBundleIdentifiers,
+            unseenWindowCountByBundle: unseenWindowCountByBundle
+        ).windows
     }
 
     /// After Restore, a snapshot must not write the frames macOS left on windows
@@ -410,17 +421,30 @@ public struct LayoutWindowMergeResult: Equatable, Sendable {
 }
 
 public enum LayoutWindowMerge {
-    /// Open windows replace the saved records they match. Saved windows that are
-    /// not open stay, so a smaller capture does not wipe a fuller layout. A kept
-    /// window whose index collides with a live window of the same app is moved to
-    /// the next unused index so the live window keeps `windowIndex` ownership.
-    public static func keepingClosed(saved: [WindowRecord], captured: [WindowRecord]) -> LayoutWindowMergeResult {
+    /// Open windows replace the saved records they match. A kept window whose
+    /// index collides with a live window of the same app is moved to the next
+    /// unused index so the live window keeps `windowIndex` ownership.
+    ///
+    /// Windows of an app that is not running stay. Windows of a timed-out app
+    /// stay. For a running readable app, unmatched saved windows stay only up to
+    /// the number of extra windows the window server still reports. Closed
+    /// windows of that app are dropped, so snapshots cannot pile them up.
+    public static func keepingClosed(
+        saved: [WindowRecord],
+        captured: [WindowRecord],
+        runningBundleIdentifiers: Set<String>? = nil,
+        unreadBundleIdentifiers: Set<String> = [],
+        unseenWindowCountByBundle: [String: Int] = [:]
+    ) -> LayoutWindowMergeResult {
         let matches = WindowMatcher.match(saved: saved, live: captured)
         var matched = matches.map(\.saved)
         var usedIndexesByBundle: [String: Set<Int>] = [:]
         for record in captured where !record.bundleIdentifier.isEmpty {
             usedIndexesByBundle[record.bundleIdentifier, default: []].insert(record.windowIndex)
         }
+        let capturedBundles = Set(captured.map(\.bundleIdentifier).filter { !$0.isEmpty })
+        let running = runningBundleIdentifiers ?? capturedBundles
+        var keptAllowance = unseenWindowCountByBundle
         var kept: [WindowRecord] = []
         for record in saved {
             if record.bundleIdentifier.isEmpty || record.bundleIdentifier == WindowMinderIdentity.bundleIdentifier {
@@ -430,8 +454,16 @@ public enum LayoutWindowMerge {
                 matched.remove(at: index)
                 continue
             }
+            let bundle = record.bundleIdentifier
+            let timedOut = unreadBundleIdentifiers.contains(bundle)
+            let appRunning = running.contains(bundle)
+            if appRunning && !timedOut {
+                let allowance = keptAllowance[bundle, default: 0]
+                guard allowance > 0 else { continue }
+                keptAllowance[bundle] = allowance - 1
+            }
             var adjusted = record
-            var used = usedIndexesByBundle[record.bundleIdentifier, default: []]
+            var used = usedIndexesByBundle[bundle, default: []]
             if used.contains(adjusted.windowIndex) {
                 var nextIndex = (used.max() ?? -1) + 1
                 while used.contains(nextIndex) {
@@ -440,10 +472,30 @@ public enum LayoutWindowMerge {
                 adjusted.windowIndex = nextIndex
             }
             used.insert(adjusted.windowIndex)
-            usedIndexesByBundle[record.bundleIdentifier] = used
+            usedIndexesByBundle[bundle] = used
             kept.append(adjusted)
         }
         return LayoutWindowMergeResult(windows: captured + kept, keptWindowCount: kept.count)
+    }
+}
+
+/// Counts window-server windows that can stand for a real document window.
+/// Titles are not used. The list is noisy: menu-bar strips, 500-point helper
+/// windows, and tiny panels are ignored. A leftover helper window that passes
+/// the filter can still make one closed window look like it is on another Space.
+public enum ServerWindowCensus {
+    public static let minimumWidth: Double = 200
+    public static let minimumHeight: Double = 150
+
+    public static func isPlausibleDocumentWindow(width: Double, height: Double, layer: Int) -> Bool {
+        guard layer == 0 else { return false }
+        guard width >= minimumWidth, height >= minimumHeight else { return false }
+        if abs(width - 500) < 0.5 && abs(height - 500) < 0.5 { return false }
+        return true
+    }
+
+    public static func unseenCount(serverCount: Int, capturedCount: Int) -> Int {
+        max(0, serverCount - capturedCount)
     }
 }
 
@@ -475,7 +527,9 @@ public enum LayoutOverwrite {
     public static func prepareStore(
         existing: [WindowRecord]?,
         captured: [WindowRecord],
-        unreadBundleIdentifiers: Set<String> = []
+        unreadBundleIdentifiers: Set<String> = [],
+        runningBundleIdentifiers: Set<String>? = nil,
+        unseenWindowCountByBundle: [String: Int] = [:]
     ) -> PreparedStore {
         let existingWindows = existing ?? []
         if existingWindows.isEmpty {
@@ -491,7 +545,13 @@ public enum LayoutOverwrite {
         let readableCapture = captured.filter { !unreadBundleIdentifiers.contains($0.bundleIdentifier) }
         let unreadSaved = existingWindows.filter { unreadBundleIdentifiers.contains($0.bundleIdentifier) }
         let savedForMerge = existingWindows.filter { !unreadBundleIdentifiers.contains($0.bundleIdentifier) }
-        let merged = LayoutWindowMerge.keepingClosed(saved: savedForMerge, captured: readableCapture)
+        let merged = LayoutWindowMerge.keepingClosed(
+            saved: savedForMerge,
+            captured: readableCapture,
+            runningBundleIdentifiers: runningBundleIdentifiers,
+            unreadBundleIdentifiers: unreadBundleIdentifiers,
+            unseenWindowCountByBundle: unseenWindowCountByBundle
+        )
         let windows = merged.windows + unreadSaved
         let kept = merged.keptWindowCount + unreadSaved.count
         return PreparedStore(windows: windows, keptWindowCount: kept, shouldSave: true)

@@ -273,17 +273,26 @@ final class WindowOperationTests: XCTestCase {
             record("com.apple.finder", "Documents", 0, x: 99),
         ]
         XCTAssertFalse(LayoutOverwrite.shouldReplaceSavedLayout(existingWindowCount: saved.count, capturedWindowCount: captured.count))
-        let prepared = LayoutOverwrite.prepareStore(existing: saved, captured: captured)
+        let prepared = LayoutOverwrite.prepareStore(
+            existing: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.apple.finder"]
+        )
         XCTAssertTrue(prepared.shouldSave)
-        XCTAssertEqual(prepared.keptWindowCount, 2)
-        XCTAssertEqual(prepared.windows.count, 3)
+        XCTAssertEqual(prepared.keptWindowCount, 1)
+        XCTAssertEqual(prepared.windows.count, 2)
         XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Documents" }?.frame.x, 99)
-        XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Downloads" }?.frame.x, 20)
+        XCTAssertNil(prepared.windows.first { $0.windowTitle == "Downloads" })
         XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Start Page" }?.frame.x, 30)
         XCTAssertFalse(LayoutOverwrite.prepareStore(existing: saved, captured: []).shouldSave)
 
-        let summary = StoreSummary(windowCount: 1, appCount: 1, unresponsiveAppCount: 0, keptWindowCount: 2)
-        XCTAssertEqual(summary.message, "Stored 1 window from 1 app. Kept 2 windows that were not open")
+        let summary = StoreSummary(windowCount: 1, appCount: 1, unresponsiveAppCount: 0, keptWindowCount: 1)
+        XCTAssertEqual(summary.message, "Stored 1 window from 1 app. Kept 1 window that were not open")
+        XCTAssertTrue(ServerWindowCensus.isPlausibleDocumentWindow(width: 920, height: 687, layer: 0))
+        XCTAssertFalse(ServerWindowCensus.isPlausibleDocumentWindow(width: 500, height: 500, layer: 0))
+        XCTAssertFalse(ServerWindowCensus.isPlausibleDocumentWindow(width: 2560, height: 30, layer: 0))
+        XCTAssertEqual(ServerWindowCensus.unseenCount(serverCount: 2, capturedCount: 1), 1)
+        XCTAssertEqual(ServerWindowCensus.unseenCount(serverCount: 1, capturedCount: 2), 0)
     }
 
     func testKeepingClosedReindexesCollidingWindowIndex() {
@@ -295,7 +304,12 @@ final class WindowOperationTests: XCTestCase {
         let captured = [
             record("com.example.WebApp", "X", 0, x: 792),
         ]
-        let prepared = LayoutOverwrite.prepareStore(existing: saved, captured: captured)
+        let prepared = LayoutOverwrite.prepareStore(
+            existing: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.example.WebApp"],
+            unseenWindowCountByBundle: ["com.example.WebApp": 1]
+        )
         XCTAssertTrue(prepared.shouldSave)
         let webAppWindows = prepared.windows.filter { $0.bundleIdentifier == "com.example.WebApp" }
         XCTAssertEqual(webAppWindows.first { $0.windowTitle == "X" }?.windowIndex, 0)
@@ -456,7 +470,12 @@ final class WindowOperationTests: XCTestCase {
             record("com.apple.finder", "Documents", 0, x: 31),
             record("com.apple.finder", "Downloads", 1, x: 40),
         ]
-        let prepared = LayoutOverwrite.prepareStore(existing: saved, captured: captured)
+        let prepared = LayoutOverwrite.prepareStore(
+            existing: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.apple.Safari", "com.apple.finder"],
+            unseenWindowCountByBundle: ["com.apple.Safari": 1]
+        )
         XCTAssertTrue(prepared.shouldSave)
         XCTAssertEqual(prepared.keptWindowCount, 1)
         XCTAssertEqual(prepared.windows.first { $0.windowTitle == "Docs" }?.frame.x, 20)
@@ -473,7 +492,12 @@ final class WindowOperationTests: XCTestCase {
         let captured = [
             record("com.apple.Safari", "Mail", 0, x: 11),
         ]
-        let merged = SnapshotMerge.merging(saved: saved, captured: captured)
+        let merged = SnapshotMerge.merging(
+            saved: saved,
+            captured: captured,
+            runningBundleIdentifiers: ["com.apple.Safari"],
+            unseenWindowCountByBundle: ["com.apple.Safari": 1]
+        )
         XCTAssertEqual(merged.first { $0.windowTitle == "Docs" }?.frame.x, 20)
         XCTAssertEqual(merged.first { $0.windowTitle == "Mail" }?.frame.x, 11)
     }
@@ -629,5 +653,112 @@ final class WindowOperationTests: XCTestCase {
         )
         XCTAssertEqual(pending.filter { $0.bundleIdentifier == "com.apple.Safari" }.map(\.windowTitle), ["Start Page"])
         XCTAssertTrue(pending.contains { $0.bundleIdentifier == "com.apple.Safari" })
+    }
+
+    func testRepeatedSnapshotAndStoreCyclesDoNotAccumulateClosedWindows() {
+        var snapshot = [
+            record("com.apple.Safari", "Tab 0", 0, x: 40),
+        ]
+        var stored = snapshot
+        var snapshotCounts: [Int] = []
+        var storeCounts: [Int] = []
+        for cycle in 1...24 {
+            // Close the front window and open a new one whose title does not match.
+            let captured = [
+                record("com.apple.Safari", "Tab \(cycle)", 0, x: 40 + Double(cycle)),
+            ]
+            snapshot = SnapshotMerge.merging(
+                saved: snapshot,
+                captured: captured,
+                runningBundleIdentifiers: ["com.apple.Safari"]
+            )
+            snapshotCounts.append(snapshot.count)
+            stored = LayoutOverwrite.prepareStore(
+                existing: stored,
+                captured: captured,
+                runningBundleIdentifiers: ["com.apple.Safari"]
+            ).windows
+            storeCounts.append(stored.count)
+        }
+        XCTAssertEqual(snapshotCounts.last, 1, "snapshot counts: \(snapshotCounts)")
+        XCTAssertEqual(storeCounts.last, 1, "store counts: \(storeCounts)")
+        XCTAssertEqual(snapshotCounts.max(), 1, "snapshot counts: \(snapshotCounts)")
+        XCTAssertEqual(storeCounts.max(), 1, "store counts: \(storeCounts)")
+    }
+
+    func testSnapshotGrowthWhenAClosedWindowIsReindexedThenANewWindowOpens() {
+        // Two on-screen windows. Close the front one, keep the other, open a new
+        // window. The survivor moves to index 0, so the closed record no longer
+        // matches by title or index and is kept under a new index.
+        var snapshot = [
+            record("com.apple.Safari", "Inbox", 0, x: 40),
+            record("com.apple.Safari", "Calendar", 1, x: 800),
+        ]
+        var stored = snapshot
+        var snapshotCounts: [Int] = [snapshot.count]
+        var storeCounts: [Int] = [stored.count]
+        var survivor = "Calendar"
+        for cycle in 1...12 {
+            let opened = "New \(cycle)"
+            let captured = [
+                record("com.apple.Safari", survivor, 0, x: 800),
+                record("com.apple.Safari", opened, 1, x: 40),
+            ]
+            snapshot = SnapshotMerge.merging(
+                saved: snapshot,
+                captured: captured,
+                runningBundleIdentifiers: ["com.apple.Safari"]
+            )
+            stored = LayoutOverwrite.prepareStore(
+                existing: stored,
+                captured: captured,
+                runningBundleIdentifiers: ["com.apple.Safari"]
+            ).windows
+            snapshotCounts.append(snapshot.count)
+            storeCounts.append(stored.count)
+            survivor = opened
+        }
+        XCTAssertEqual(snapshotCounts, Array(repeating: 2, count: 13), "snapshot counts: \(snapshotCounts) titles: \(snapshot.map { "\($0.windowTitle)#\($0.windowIndex)" })")
+        XCTAssertEqual(storeCounts, Array(repeating: 2, count: 13), "store counts: \(storeCounts) titles: \(stored.map { "\($0.windowTitle)#\($0.windowIndex)" })")
+    }
+
+    func testStaleSavedRecordDoesNotClaimAnUnrelatedNewWindow() {
+        let stale = record("com.apple.Safari", "Closed Tab", 1, x: 40)
+        let current = record("com.apple.Safari", "Calendar", 0, x: 800)
+        let opened = record("com.apple.Safari", "Unrelated", 1, x: 400)
+        let matches = WindowMatcher.match(saved: [current, stale], live: [current, opened])
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.saved.windowTitle, "Calendar")
+        XCTAssertEqual(matches.first?.live.windowTitle, "Calendar")
+        let retry = LateWindowRetry.matchPending(
+            pending: [stale],
+            settled: [current],
+            live: [
+                LiveWindow(record: current),
+                LiveWindow(record: opened),
+            ]
+        )
+        XCTAssertTrue(retry.isEmpty, "retry claimed \(retry.map { $0.live.windowTitle })")
+    }
+
+    func testTwoWindowTitleChurnDoesNotGrowTheSnapshot() {
+        var snapshot = [
+            record("com.apple.Safari", "Inbox", 0, x: 40),
+            record("com.apple.Safari", "Calendar", 1, x: 800),
+        ]
+        var counts: [Int] = []
+        for cycle in 1...20 {
+            let captured = [
+                record("com.apple.Safari", "Inbox \(cycle)", 0, x: 40),
+                record("com.apple.Safari", "Calendar \(cycle)", 1, x: 800),
+            ]
+            snapshot = SnapshotMerge.merging(
+                saved: snapshot,
+                captured: captured,
+                runningBundleIdentifiers: ["com.apple.Safari"]
+            )
+            counts.append(snapshot.count)
+        }
+        XCTAssertEqual(counts.max(), 2, "counts: \(counts) titles: \(snapshot.map { "\($0.windowTitle)#\($0.windowIndex)" })")
     }
 }

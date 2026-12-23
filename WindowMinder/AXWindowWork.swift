@@ -21,6 +21,8 @@ struct AXCaptureReport: Sendable {
     var appsScanned: Int
     var appsTimedOut: Int
     var timedOutBundleIdentifiers: Set<String>
+    var runningBundleIdentifiers: Set<String>
+    var unseenWindowCountByBundle: [String: Int]
     var elapsedMilliseconds: Int
 }
 
@@ -118,11 +120,26 @@ enum AXWindowWork {
                 "Snapshot elapsedMs=\(elapsed, privacy: .public) appsScanned=\(scanned, privacy: .public) appsTimedOut=\(timedOut, privacy: .public) windowsStored=\(stored, privacy: .public)"
             )
         }
+        let running = Set(targets.map(\.bundleIdentifier))
+        var capturedCount: [String: Int] = [:]
+        for window in windows {
+            capturedCount[window.bundleIdentifier, default: 0] += 1
+        }
+        var unseen: [String: Int] = [:]
+        let serverCounts = serverDocumentWindowCounts(targets: targets)
+        for bundle in running {
+            unseen[bundle] = ServerWindowCensus.unseenCount(
+                serverCount: serverCounts[bundle, default: 0],
+                capturedCount: capturedCount[bundle, default: 0]
+            )
+        }
         return AXCaptureReport(
             windows: windows,
             appsScanned: scanned,
             appsTimedOut: timedOut,
             timedOutBundleIdentifiers: timedOutBundles,
+            runningBundleIdentifiers: running,
+            unseenWindowCountByBundle: unseen,
             elapsedMilliseconds: elapsed
         )
     }
@@ -706,5 +723,28 @@ enum AXWindowWork {
 
     private static func elapsedMilliseconds(since start: Date) -> Int {
         Int((Date().timeIntervalSince(start) * 1_000).rounded())
+    }
+
+    /// Counts and bounds only. Window titles are not read.
+    private static func serverDocumentWindowCounts(targets: [ScanCandidate]) -> [String: Int] {
+        var pidToBundle: [Int: String] = [:]
+        for target in targets {
+            pidToBundle[Int(target.processIdentifier)] = target.bundleIdentifier
+        }
+        guard let info = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return [:]
+        }
+        var counts: [String: Int] = [:]
+        for window in info {
+            let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+            guard let bundle = pidToBundle[pid] else { continue }
+            let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            let bounds = window[kCGWindowBounds as String] as? [String: Any]
+            let width = (bounds?["Width"] as? NSNumber)?.doubleValue ?? 0
+            let height = (bounds?["Height"] as? NSNumber)?.doubleValue ?? 0
+            guard ServerWindowCensus.isPlausibleDocumentWindow(width: width, height: height, layer: layer) else { continue }
+            counts[bundle, default: 0] += 1
+        }
+        return counts
     }
 }

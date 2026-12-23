@@ -206,7 +206,9 @@ final class LayoutCoordinator {
         let prepared = LayoutOverwrite.prepareStore(
             existing: existingLayout?.windows,
             captured: report.windows,
-            unreadBundleIdentifiers: report.timedOutBundleIdentifiers
+            unreadBundleIdentifiers: report.timedOutBundleIdentifiers,
+            runningBundleIdentifiers: report.runningBundleIdentifiers,
+            unseenWindowCountByBundle: report.unseenWindowCountByBundle
         )
         guard prepared.shouldSave else {
             layoutLogger.error(
@@ -1107,7 +1109,13 @@ final class LayoutCoordinator {
         guard outcome.shouldSave else { return }
         var windows: [WindowRecord]
         if let previous = snapshot, previous.configuration.key == configuration.key {
-            windows = SnapshotMerge.merging(saved: previous.windows, captured: report.windows)
+            windows = SnapshotMerge.merging(
+                saved: previous.windows,
+                captured: report.windows,
+                runningBundleIdentifiers: report.runningBundleIdentifiers,
+                unreadBundleIdentifiers: report.timedOutBundleIdentifiers,
+                unseenWindowCountByBundle: report.unseenWindowCountByBundle
+            )
         } else {
             windows = report.windows
         }
