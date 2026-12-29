@@ -157,6 +157,11 @@ final class LayoutCoordinator {
         if Task.isCancelled {
             return MenuStatusLine.couldNotStore
         }
+        // An explicit Store supersedes any earlier Restore retry or late-launch
+        // watch so old pre-Store frames cannot overwrite the newly saved layout.
+        lateRetryTask?.cancel()
+        lateRetryTask = nil
+        clearPendingLaunchWatch()
         let configuration = displays.current()
         guard !configuration.displays.isEmpty else {
             return "No displays were found."
@@ -237,10 +242,11 @@ final class LayoutCoordinator {
         } catch {
             return error.localizedDescription
         }
-        if acceptingSnapshots, displays.current().key == configuration.key {
+        if displays.current().key == configuration.key {
             lastSnapshotAt = layout.savedAt
             priorSnapshot = nil
             snapshot = Snapshot(configuration: configuration, windows: layout.windows, capturedAt: layout.savedAt)
+            resumeSnapshots(for: configuration)
         }
         onLayoutsChanged()
         return summary.message
@@ -438,14 +444,21 @@ final class LayoutCoordinator {
         }
     }
 
-    /// After the 30-second retry, keep the still-missing windows until the display
-    /// setup changes. Each app is restored once when it opens. Apps are not launched.
+    /// After the 30-second retry, keep the still-missing windows for apps that
+    /// were not yet settled until the display setup changes. Each app is restored
+    /// once when it opens. Apps are not launched.
     private func startPendingLaunchWatch(
         _ windows: [WindowRecord],
         settled: [WindowRecord],
         configurationKey: String
     ) {
-        pendingRestoreWindows = windows
+        let settledBundles = Set(settled.map(\.bundleIdentifier))
+        let watchable = windows.filter { !settledBundles.contains($0.bundleIdentifier) }
+        guard !watchable.isEmpty else {
+            clearPendingLaunchWatch()
+            return
+        }
+        pendingRestoreWindows = watchable
         pendingRestoreSettled = settled
         pendingRestoreKey = configurationKey
         handledLaunchBundles = []
@@ -527,7 +540,7 @@ final class LayoutCoordinator {
             return
         }
         let targets = accessibility.restoreTargets(for: windows, ignoredBundleIdentifiers: ignored)
-        let capture = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .store)
+        let capture = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .snapshot)
         releaseAX()
         var firstSeen = firstSeenPendingFrames
         for window in capture.windows where window.bundleIdentifier == bundleIdentifier {
@@ -548,9 +561,14 @@ final class LayoutCoordinator {
             releaseAX()
             return
         }
-        let later = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .store)
+        let later = await AXWindowWork.capture(targets: targets, primaryHeight: height, trace: .snapshot)
         var movable = windows
-        let laterMatches = WindowMatcher.match(saved: windows, live: later.windows, ignoredBundleIdentifiers: ignored)
+        let laterMatches = LateWindowRetry.matchPending(
+            pending: windows,
+            settled: pendingRestoreSettled,
+            live: later.windows.map { LiveWindow(record: $0) },
+            ignoredBundleIdentifiers: ignored
+        )
         for match in laterMatches {
             let key = pendingFrameKey(match.live)
             if let seen = firstSeenPendingFrames[key],
@@ -1119,7 +1137,11 @@ final class LayoutCoordinator {
         } else {
             windows = report.windows
         }
-        windows = SnapshotMerge.preservingPending(snapshot: windows, pending: pendingRestoreWindows)
+        windows = SnapshotMerge.preservingPending(
+            snapshot: windows,
+            pending: pendingRestoreWindows,
+            settled: pendingRestoreSettled
+        )
         let capturedAt = Date()
         lastSnapshotAt = capturedAt
         if let previous = snapshot, previous.configuration.key == configuration.key {

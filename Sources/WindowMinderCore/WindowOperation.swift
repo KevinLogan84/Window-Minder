@@ -387,23 +387,38 @@ public enum SnapshotMerge {
 
     /// After Restore, a snapshot must not write the frames macOS left on windows
     /// that have not been moved yet. Those pending records keep the placed frames.
+    /// Already-settled apps keep their live frames and are never overwritten or
+    /// repopulated with pruned closed sibling records.
     public static func preservingPending(
         snapshot: [WindowRecord],
-        pending: [WindowRecord]
+        pending: [WindowRecord],
+        settled: [WindowRecord] = []
     ) -> [WindowRecord] {
         guard !pending.isEmpty else { return snapshot }
-        let matches = WindowMatcher.match(saved: pending, live: snapshot)
+        let settledBundles = Set(settled.map(\.bundleIdentifier).filter { !$0.isEmpty })
+        let snapshotBundles = Set(snapshot.map(\.bundleIdentifier).filter { !$0.isEmpty })
+        let matches = LateWindowRetry.matchPending(
+            pending: pending,
+            settled: settled,
+            live: snapshot.map { LiveWindow(record: $0) }
+        )
         var remainingPending = pending
         var result: [WindowRecord] = []
         for record in snapshot {
             if let match = matches.first(where: { $0.live == record }) {
                 result.append(match.saved)
-                remainingPending.removeAll { $0 == match.saved }
+                if let index = remainingPending.firstIndex(of: match.saved) {
+                    remainingPending.remove(at: index)
+                }
             } else {
                 result.append(record)
             }
         }
         for leftover in remainingPending where !result.contains(leftover) {
+            if settledBundles.contains(leftover.bundleIdentifier)
+                && snapshotBundles.contains(leftover.bundleIdentifier) {
+                continue
+            }
             result.append(leftover)
         }
         return result
@@ -493,7 +508,7 @@ public enum LayoutWindowMerge {
 /// the filter can still make one closed window look like it is on another Space.
 public enum ServerWindowCensus {
     public static let minimumWidth: Double = 200
-    public static let minimumHeight: Double = 150
+    public static let minimumHeight: Double = 280
 
     public static func isPlausibleDocumentWindow(width: Double, height: Double, layer: Int) -> Bool {
         guard layer == 0 else { return false }

@@ -512,6 +512,32 @@ final class WindowOperationTests: XCTestCase {
         XCTAssertEqual(preserved.first?.frame.x, 100)
     }
 
+    func testPreservingPendingDoesNotOverwriteSettledAppOrResurrectPrunedSiblings() {
+        let staleSafari0 = record("com.apple.Safari", "Old Tab", 0, x: 849)
+        let staleSafari1 = record("com.apple.Safari", "Popup", 1, x: 29)
+        let settledSafari = record("com.apple.Safari", "YouTube", 2, x: 1472)
+        let pendingTerminal = record("com.apple.Terminal", "Shell", 0, x: 400)
+
+        let liveSnapshot = [
+            record("com.apple.Safari", "GitHub", 0, x: 1472),
+        ]
+        let preserved = SnapshotMerge.preservingPending(
+            snapshot: liveSnapshot,
+            pending: [staleSafari0, staleSafari1, pendingTerminal],
+            settled: [settledSafari]
+        )
+        let safariWindows = preserved.filter { $0.bundleIdentifier == "com.apple.Safari" }
+        XCTAssertEqual(safariWindows.count, 1)
+        XCTAssertEqual(safariWindows.first?.frame.x, 1472)
+        XCTAssertEqual(safariWindows.first?.windowTitle, "GitHub")
+        XCTAssertEqual(preserved.first { $0.bundleIdentifier == "com.apple.Terminal" }?.frame.x, 400)
+
+        // Small off-screen popover/toolbar helper windows are ignored by ServerWindowCensus.
+        XCTAssertFalse(ServerWindowCensus.isPlausibleDocumentWindow(width: 290, height: 272, layer: 0))
+        XCTAssertFalse(ServerWindowCensus.isPlausibleDocumentWindow(width: 608, height: 161, layer: 0))
+        XCTAssertTrue(ServerWindowCensus.isPlausibleDocumentWindow(width: 230, height: 408, layer: 0))
+    }
+
     func testUnchangedDisplaySignalDoesNotCancelLateRetries() {
         XCTAssertFalse(LateRetryCancel.shouldCancel(newRestoreStarting: false, displayKeyChanged: false))
         XCTAssertTrue(LateRetryCancel.shouldCancel(newRestoreStarting: true, displayKeyChanged: false))
