@@ -11,33 +11,6 @@ private final class AXResultBox<T> {
 private let windowLogger = Logger(subsystem: WindowMinderIdentity.bundleIdentifier, category: "windows")
 private let windowSignposter = OSSignposter(subsystem: WindowMinderIdentity.bundleIdentifier, category: "windows")
 
-enum AXTrace: Sendable {
-    case store
-    case snapshot
-}
-
-struct AXCaptureReport: Sendable {
-    var windows: [WindowRecord]
-    var appsScanned: Int
-    var appsTimedOut: Int
-    var timedOutBundleIdentifiers: Set<String>
-    var runningBundleIdentifiers: Set<String>
-    var unseenWindowCountByBundle: [String: Int]
-    var elapsedMilliseconds: Int
-}
-
-struct AXRestoreReport: Sendable {
-    var summary: RestoreSummary
-    var elapsedMilliseconds: Int
-    var bundlesWithLiveWindows: [String]
-    /// Saved windows that moved, or that were left minimized on purpose.
-    /// A window that was found but could not be moved is not included, so the
-    /// caller can retry it.
-    var matchedSaved: [WindowRecord]
-    /// Saved windows that were paired with a live window and could not be moved.
-    var failedSaved: [WindowRecord]
-}
-
 /// Accessibility reads and writes. Each app element is used on one task.
 /// Callers keep AppKit and menu updates on the main actor.
 ///
@@ -121,17 +94,18 @@ enum AXWindowWork {
             )
         }
         let running = Set(targets.map(\.bundleIdentifier))
-        var capturedCount: [String: Int] = [:]
-        for window in windows {
-            capturedCount[window.bundleIdentifier, default: 0] += 1
-        }
+        let capturedByBundle = Dictionary(grouping: windows, by: \.bundleIdentifier)
         var unseen: [String: Int] = [:]
-        let serverCounts = serverDocumentWindowCounts(targets: targets)
+        var unseenFrames: [String: [WMRect]] = [:]
+        let serverFrames = serverDocumentWindowFrames(targets: targets, primaryHeight: primaryHeight)
         for bundle in running {
-            unseen[bundle] = ServerWindowCensus.unseenCount(
-                serverCount: serverCounts[bundle, default: 0],
-                capturedCount: capturedCount[bundle, default: 0]
-            )
+            let frames = serverFrames[bundle, default: []]
+            let captured = capturedByBundle[bundle, default: []]
+            let count = ServerWindowCensus.unseenCount(serverCount: frames.count, captured: captured)
+            unseen[bundle] = count
+            if count > 0 {
+                unseenFrames[bundle] = ServerWindowCensus.unseenFrames(server: frames, captured: captured)
+            }
         }
         return AXCaptureReport(
             windows: windows,
@@ -140,7 +114,8 @@ enum AXWindowWork {
             timedOutBundleIdentifiers: timedOutBundles,
             runningBundleIdentifiers: running,
             unseenWindowCountByBundle: unseen,
-            elapsedMilliseconds: elapsed
+            elapsedMilliseconds: elapsed,
+            unseenFramesByBundle: unseenFrames
         )
     }
 
@@ -149,7 +124,8 @@ enum AXWindowWork {
         saved: [WindowRecord],
         alreadySettled: [WindowRecord] = [],
         ignoredBundleIdentifiers: Set<String>,
-        primaryHeight: Double
+        primaryHeight: Double,
+        expectedLiveFrames: [Int: WMRect]? = nil
     ) async -> AXRestoreReport {
         // Accessibility calls block. Keep them off the main thread so a trust
         // probe or the menu cannot sit behind them, and so a stuck call cannot
@@ -161,7 +137,8 @@ enum AXWindowWork {
                     saved: saved,
                     alreadySettled: alreadySettled,
                     ignoredBundleIdentifiers: ignoredBundleIdentifiers,
-                    primaryHeight: primaryHeight
+                    primaryHeight: primaryHeight,
+                    expectedLiveFrames: expectedLiveFrames
                 )
                 continuation.resume(returning: report)
             }
@@ -173,7 +150,8 @@ enum AXWindowWork {
         saved: [WindowRecord],
         alreadySettled: [WindowRecord],
         ignoredBundleIdentifiers: Set<String>,
-        primaryHeight: Double
+        primaryHeight: Double,
+        expectedLiveFrames: [Int: WMRect]?
     ) -> AXRestoreReport {
         let started = Date()
         let interval = windowSignposter.beginInterval("Restore Windows")
@@ -196,7 +174,8 @@ enum AXWindowWork {
                 alreadySettled: alreadySettled,
                 ignoredBundleIdentifiers: ignored,
                 primaryHeight: primaryHeight,
-                timeout: timeout
+                timeout: timeout,
+                expectedLiveFrames: expectedLiveFrames
             )
         }
         let scanned = Set(relevantTargets.map(\.bundleIdentifier))
@@ -223,7 +202,8 @@ enum AXWindowWork {
             elapsedMilliseconds: elapsed,
             bundlesWithLiveWindows: bundlesWithLiveWindows,
             matchedSaved: matchedSaved,
-            failedSaved: failedSaved
+            failedSaved: failedSaved,
+            changedSaved: results.flatMap(\.changedSaved)
         )
     }
 
@@ -242,6 +222,7 @@ enum AXWindowWork {
         var sawWindows: Bool
         var matchedSaved: [WindowRecord]
         var failedSaved: [WindowRecord]
+        var changedSaved: [WindowRecord] = []
     }
 
     private static func captureApp(_ target: ScanCandidate, primaryHeight: Double, timeout: Float) -> AppCapture {
@@ -280,7 +261,8 @@ enum AXWindowWork {
         alreadySettled: [WindowRecord],
         ignoredBundleIdentifiers: Set<String>,
         primaryHeight: Double,
-        timeout: Float
+        timeout: Float,
+        expectedLiveFrames: [Int: WMRect]?
     ) -> AppRestore {
         let bundleIdentifier = targets.first?.bundleIdentifier ?? ""
         let savedForApp = saved.filter { $0.bundleIdentifier == bundleIdentifier }
@@ -387,7 +369,16 @@ enum AXWindowWork {
         // ended up somewhere else, stays pending so the next pass tries it again.
         var settled: [WindowRecord] = []
         var failedSaved: [WindowRecord] = []
+        var changedSaved: [WindowRecord] = []
         for match in matches {
+            if let expectedLiveFrames {
+                guard let expected = expectedLiveFrames[match.live.windowIndex],
+                      !LateAppLaunchRestore.userHasPlaced(firstSeen: expected, current: match.live.frame)
+                else {
+                    changedSaved.append(match.saved)
+                    continue
+                }
+            }
             guard let found = pool.firstIndex(where: { candidate in
                 candidate.window.record.bundleIdentifier == match.live.bundleIdentifier
                     && candidate.window.record.windowIndex == match.live.windowIndex
@@ -445,7 +436,8 @@ enum AXWindowWork {
             timedOut: timedOutProcesses > 0 && answeredProcesses == 0,
             sawWindows: !live.isEmpty,
             matchedSaved: settled,
-            failedSaved: failedSaved
+            failedSaved: failedSaved,
+            changedSaved: changedSaved
         )
     }
 
@@ -726,7 +718,7 @@ enum AXWindowWork {
     }
 
     /// Counts and bounds only. Window titles are not read.
-    private static func serverDocumentWindowCounts(targets: [ScanCandidate]) -> [String: Int] {
+    private static func serverDocumentWindowFrames(targets: [ScanCandidate], primaryHeight: Double) -> [String: [WMRect]] {
         var pidToBundle: [Int: String] = [:]
         for target in targets {
             pidToBundle[Int(target.processIdentifier)] = target.bundleIdentifier
@@ -734,7 +726,7 @@ enum AXWindowWork {
         guard let info = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return [:]
         }
-        var counts: [String: Int] = [:]
+        var frames: [String: [WMRect]] = [:]
         for window in info {
             let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
             guard let bundle = pidToBundle[pid] else { continue }
@@ -743,8 +735,14 @@ enum AXWindowWork {
             let width = (bounds?["Width"] as? NSNumber)?.doubleValue ?? 0
             let height = (bounds?["Height"] as? NSNumber)?.doubleValue ?? 0
             guard ServerWindowCensus.isPlausibleDocumentWindow(width: width, height: height, layer: layer) else { continue }
-            counts[bundle, default: 0] += 1
+            let x = (bounds?["X"] as? NSNumber)?.doubleValue ?? 0
+            let y = (bounds?["Y"] as? NSNumber)?.doubleValue ?? 0
+            let frame = CoordinateConverter.cocoaFrame(
+                fromAccessibility: WMRect(x: x, y: y, width: width, height: height),
+                primaryHeight: primaryHeight
+            )
+            frames[bundle, default: []].append(frame)
         }
-        return counts
+        return frames
     }
 }

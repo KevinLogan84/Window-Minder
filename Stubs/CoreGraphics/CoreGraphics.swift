@@ -53,3 +53,18 @@ public func CGDisplayRegisterReconfigurationCallback(
 ) -> CGError {
     .success
 }
+
+public enum CGEventType: UInt32 {
+    case leftMouseDown = 1
+    case rightMouseDown = 3
+    case keyDown = 10
+    case scrollWheel = 22
+}
+
+public enum CGEventSourceStateID: Int32 {
+    case combinedSessionState = 0
+}
+
+public final class CGEventSource {
+    public class func secondsSinceLastEventType(_ stateID: CGEventSourceStateID, eventType: CGEventType) -> Double { 0 }
+}

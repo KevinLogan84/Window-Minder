@@ -112,6 +112,8 @@ final class AppModel {
         let coordinator = LayoutCoordinator(
             accessibility: accessibility,
             displays: displays,
+            work: LiveWindowWork(),
+            system: LiveLayoutSystem(),
             store: LayoutStore(directory: directory),
             settings: { [weak self] in
                 self?.automationSettings() ?? LayoutAutomationSettings(
@@ -212,9 +214,9 @@ final class AppModel {
         let input = accessibility.makeProbeInput()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let probe = AccessibilityClient.executeProbe(input)
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let model = self else { return }
                 MainActor.assumeIsolated {
-                    guard let model = self else { return }
                     model.trustProbeInFlight = false
                     let trusted = model.accessibility.applyProbe(source: source, input: input, probe: probe)
                     model.applyTrustResult(trusted)

@@ -10,14 +10,16 @@ fi
 
 awk_script=$(CDPATH= cd -- "$(dirname "$0")" && pwd)/check-assume-isolated.awk
 fail=0
-dirs="$root/WindowMinder $root/Sources"
-for dir in $dirs; do
+for dir in "$root/WindowMinder" "$root/Sources"; do
   [ -d "$dir" ] || continue
   files=$(find "$dir" -name '*.swift' | sort)
-  for file in $files; do
+  [ -n "$files" ] || continue
+  while IFS= read -r file; do
     if ! awk -f "$awk_script" -v path="$file" "$file"; then
       fail=1
     fi
-  done
+  done <<LIST
+$files
+LIST
 done
 exit "$fail"

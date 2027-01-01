@@ -10,7 +10,9 @@ if [ "${1:-}" != "" ]; then
 fi
 
 fail=0
-for file in $(find "$root/WindowMinder" -name '*.swift' | sort); do
+files=$(find "$root/WindowMinder" -name '*.swift' | sort)
+[ -n "$files" ] || exit 0
+while IFS= read -r file; do
   line_no=0
   while IFS= read -r line || [ -n "$line" ]; do
     line_no=$((line_no + 1))
@@ -27,6 +29,8 @@ for file in $(find "$root/WindowMinder" -name '*.swift' | sort); do
       fi
     fi
   done < "$file"
-done
+done <<LIST
+$files
+LIST
 
 exit "$fail"
