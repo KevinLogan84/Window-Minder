@@ -60,6 +60,10 @@ final class LayoutCoordinator {
     private var handledLaunchBundles: Set<String> = []
     /// Saved frames of apps whose watch ended without restoring them.
     private var heldPlacements = HeldPlacements()
+    private var lastUse: [String: TimeInterval] = [:]
+    private var lastDrag: [String: TimeInterval] = [:]
+    private var frontBundle: String?
+    private var frontSince: TimeInterval = 0
     private var recentLaunches: [String: TimeInterval] = [:]
     /// Bumped whenever pending work is cleared, so a watch that was awaiting
     /// Accessibility cannot write into the next restore's state.
@@ -119,6 +123,7 @@ final class LayoutCoordinator {
     func start() {
         guard !launched else { return }
         launched = true
+        frontBundle = system.userInput().frontmostBundleIdentifier
         system.observe { [weak self] event in
             self?.handle(event)
         }
@@ -157,7 +162,14 @@ final class LayoutCoordinator {
         case .screensWake: noteDisplaySignal(.screensWake)
         case .sessionUnlock: noteDisplaySignal(.sessionUnlock)
         case .appLaunched(let bundle): appDidLaunch(bundleIdentifier: bundle)
+        case .appActivated(let bundle): appActivated(bundle)
         }
+    }
+
+    private func appActivated(_ bundle: String?) {
+        if let frontBundle, frontBundle != bundle { noteInput(in: frontBundle) }
+        frontBundle = bundle
+        frontSince = monotonicNow()
     }
 
     /// Accessibility was granted after launch. Restore now if that is still on.
@@ -638,9 +650,10 @@ final class LayoutCoordinator {
         }
     }
 
-    /// Waits for one app's first windows and moves them once. A newly launched app
-    /// is watched for up to `LateAppLaunchRestore.watchDuration`. An app that was
-    /// already running gets the single check it always had.
+    /// Waits for one app's windows and moves each once. A newly launched app is
+    /// watched for up to `LateAppLaunchRestore.watchDuration`, including for
+    /// windows that open after the first. An app that was already running gets
+    /// the single check it always had.
     private func restorePendingBundle(
         _ bundle: String,
         windows: [WindowRecord],
@@ -648,28 +661,37 @@ final class LayoutCoordinator {
         launchedAt: TimeInterval?,
         epoch: Int
     ) async {
+        typealias Look = (report: AXCaptureReport, targets: [ScanCandidate], height: Double)
+        var remaining = windows
+        var done: [WindowRecord] = []
+        var left: [WindowRecord] = []
+        let started = launchedAt ?? monotonicNow()
+        var quietSince = started
+
         func isCurrent() -> Bool { !Task.isCancelled && pendingEpoch == epoch }
-        func giveUp(seen: [WindowRecord], final: Bool) {
-            guard isCurrent() else { return }
-            let remaining = pendingRestoreWindows.filter { $0.bundleIdentifier == bundle }
-            pendingRestoreWindows.removeAll { $0.bundleIdentifier == bundle }
-            if final { handledLaunchBundles.insert(bundle) }
-            heldPlacements.hold(remaining, seen: seen)
-            if system.userInput().frontmostBundleIdentifier == bundle {
-                heldPlacements.noteVisit(bundle)
-            }
+        func canKeepWatching() -> Bool { launchedAt != nil && monotonicNow() - started < timing.launchWatch }
+        func userIsUsing() -> Bool {
+            noteInput()
+            if let used = lastUse[bundle], used > quietSince { return true }
+            return false
         }
-        func userIsUsing(since moment: TimeInterval) -> Bool {
-            let input = system.userInput()
-            return LateAppLaunchRestore.userMayBeUsing(
-                bundleIdentifier: bundle,
-                frontmostBundleIdentifier: input.frontmostBundleIdentifier,
-                secondsSinceInput: input.secondsSinceInput,
-                secondsSinceWindowMayHaveAppeared: monotonicNow() - moment
+        func finish(final: Bool) {
+            guard isCurrent() else { return }
+            pendingRestoreWindows.removeAll { $0.bundleIdentifier == bundle }
+            if final || !done.isEmpty { handledLaunchBundles.insert(bundle) }
+            pendingRestoreSettled.append(contentsOf: done.filter { !pendingRestoreSettled.contains($0) })
+            heldPlacements.hold(left + remaining, released: done)
+        }
+        func newWindows(in live: [WindowRecord]) -> [WindowMatch] {
+            LateWindowRetry.matchPending(
+                pending: remaining,
+                settled: done + left,
+                live: live.map { LiveWindow(record: $0) },
+                ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers
             )
         }
         /// Reads this app's windows. Nil when the watch is over.
-        func look() async -> (report: AXCaptureReport, targets: [ScanCandidate], height: Double)? {
+        func look() async -> Look? {
             while isCurrent(), displays.current().key != configurationKey {
                 guard coalescer.hasPendingAutomaticWait else { return nil }
                 do { try await sleep(timing.launchPoll) } catch { return nil }
@@ -684,125 +706,119 @@ final class LayoutCoordinator {
                 for: windows, ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers
             )
             let report = await work.capture(targets: targets, primaryHeight: height, trace: .snapshot)
+            noteInput()
             return isCurrent() ? (report, targets, height) : nil
         }
 
-        let started = launchedAt ?? monotonicNow()
-        var quietSince = started
         do { try await sleep(timing.launchDelay) } catch { return }
-
-        var first: [WindowRecord] = []
-        var later: (report: AXCaptureReport, targets: [ScanCandidate], height: Double)
-        while true {
-            let checkedAt = monotonicNow()
-            guard let seen = await look() else {
-                giveUp(seen: [], final: false)
-                return
+        while !remaining.isEmpty {
+            var first: [WindowRecord] = []
+            var later: Look
+            while true {
+                let checkedAt = monotonicNow()
+                guard let seen = await look() else { return finish(final: false) }
+                if !newWindows(in: seen.report.windows).isEmpty {
+                    first = seen.report.windows
+                    do { try await sleep(timing.launchSettle) } catch { return }
+                    guard let again = await look() else { return finish(final: true) }
+                    if !newWindows(in: again.report.windows).isEmpty {
+                        later = again
+                        break
+                    }
+                    // The window closed again, as a splash screen does.
+                } else if !seen.report.timedOutBundleIdentifiers.contains(bundle) {
+                    if !seen.report.windows.isEmpty, done.isEmpty, left.isEmpty {
+                        return finish(final: true)
+                    }
+                    // A timed-out read says nothing about whether a window was already up.
+                    quietSince = checkedAt
+                }
+                guard !seen.targets.isEmpty, canKeepWatching() else { return finish(final: false) }
+                do { try await sleep(timing.launchPoll) } catch { return }
             }
-            if !seen.report.windows.isEmpty {
-                first = seen.report.windows
-                do { try await sleep(timing.launchSettle) } catch { return }
-                guard let again = await look() else {
-                    giveUp(seen: first, final: true)
+            if userIsUsing() { return finish(final: true) }
+
+            let live = later.report.windows
+            var movable: [WindowRecord] = []
+            var expected: [Int: WMRect] = [:]
+            var appeared: [WindowRecord] = []
+            for match in newWindows(in: live) {
+                guard let earlier = LateAppLaunchRestore.earlierRead(of: match.live, in: first, now: live) else {
+                    appeared.append(match.saved)
+                    continue
+                }
+                remaining.removeAll { $0 == match.saved }
+                if LateAppLaunchRestore.userHasPlaced(firstSeen: earlier.frame, current: match.live.frame) {
+                    // Without input this is the app placing itself.
+                    if let used = lastUse[bundle], used > started {
+                        done.append(match.saved)
+                    } else {
+                        left.append(match.saved)
+                    }
+                } else {
+                    movable.append(match.saved)
+                    expected[match.live.windowIndex] = match.live.frame
+                }
+            }
+            if !movable.isEmpty {
+                await acquireAX()
+                guard isCurrent() else {
+                    releaseAX()
                     return
                 }
-                if !again.report.windows.isEmpty {
-                    later = again
-                    break
+                guard displays.current().key == configurationKey, !userIsUsing() else {
+                    releaseAX()
+                    left += movable
+                    return finish(final: true)
                 }
-                // The first window closed again, as a splash screen does.
-            } else if !seen.report.timedOutBundleIdentifiers.contains(bundle) {
-                // A timed-out read says nothing about whether a window was already up.
-                quietSince = checkedAt
-            }
-            guard launchedAt != nil, !seen.targets.isEmpty,
-                  monotonicNow() - started < timing.launchWatch
-            else {
-                giveUp(seen: [], final: false)
-                return
-            }
-            do { try await sleep(timing.launchPoll) } catch { return }
-        }
-        let live = later.report.windows
-        if userIsUsing(since: quietSince) {
-            giveUp(seen: live, final: true)
-            return
-        }
-
-        let ignored = settings().ignoredBundleIdentifiers
-        let matches = LateWindowRetry.matchPending(
-            pending: windows,
-            settled: pendingRestoreSettled,
-            live: live.map { LiveWindow(record: $0) },
-            ignoredBundleIdentifiers: ignored
-        )
-        var movable: [WindowRecord] = []
-        var expected: [Int: WMRect] = [:]
-        var placedByUser: [WindowRecord] = []
-        var untouched: [WindowRecord] = []
-        for match in matches {
-            let earlier = first.first { $0.windowIndex == match.live.windowIndex && $0.windowTitle == match.live.windowTitle }
-                ?? first.first { $0.windowTitle == match.live.windowTitle && !$0.windowTitle.isEmpty }
-                ?? first.first { $0.windowIndex == match.live.windowIndex }
-            guard let earlier else {
-                // It appeared between the two reads, so there is nothing to compare.
-                untouched.append(match.saved)
-                continue
-            }
-            if LateAppLaunchRestore.userHasPlaced(firstSeen: earlier.frame, current: match.live.frame) {
-                placedByUser.append(match.saved)
-            } else {
-                movable.append(match.saved)
-                expected[match.live.windowIndex] = match.live.frame
-            }
-        }
-        let unmatched = windows.filter { record in !matches.contains { $0.saved == record } }
-
-        var settledNow = placedByUser
-        var restored = 0
-        if !movable.isEmpty {
-            await acquireAX()
-            guard isCurrent() else {
+                let report = await work.restore(
+                    targets: later.targets,
+                    saved: movable,
+                    alreadySettled: done + left + appeared,
+                    ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers,
+                    primaryHeight: later.height,
+                    expectedLiveFrames: expected
+                )
                 releaseAX()
-                return
+                guard isCurrent() else { return }
+                let restored = report.summary.restored
+                done += report.matchedSaved
+                left += movable.filter { !report.matchedSaved.contains($0) }
+                pendingRestoreSettled.append(contentsOf: report.matchedSaved)
+                pendingRestoreWindows.removeAll { report.matchedSaved.contains($0) }
+                if restored > 0 {
+                    layoutLogger.notice(
+                        "Late launch restored=\(restored) bundle=\(bundle) stillMissing=\(pendingRestoreWindows.count)"
+                    )
+                    onStatus("Restored \(restored) more \(restored == 1 ? "window" : "windows") as \(restored == 1 ? "it" : "they") opened.")
+                }
             }
-            guard displays.current().key == configurationKey, !userIsUsing(since: quietSince) else {
-                releaseAX()
-                giveUp(seen: live, final: true)
-                return
+            guard canKeepWatching() else { break }
+            quietSince = monotonicNow()
+            if !remaining.isEmpty {
+                do { try await sleep(timing.launchPoll) } catch { return }
             }
-            let report = await work.restore(
-                targets: later.targets,
-                saved: movable,
-                alreadySettled: pendingRestoreSettled + placedByUser + untouched,
-                ignoredBundleIdentifiers: ignored,
-                primaryHeight: later.height,
-                expectedLiveFrames: expected
-            )
-            releaseAX()
-            guard isCurrent() else { return }
-            restored = report.summary.restored
-            settledNow += report.matchedSaved + report.changedSaved
-            untouched += movable.filter { !settledNow.contains($0) }
         }
-        handledLaunchBundles.insert(bundle)
-        pendingRestoreSettled.append(contentsOf: settledNow)
-        pendingRestoreWindows.removeAll { $0.bundleIdentifier == bundle }
-        if settledNow.isEmpty {
-            heldPlacements.hold(untouched + unmatched, seen: live)
-            if system.userInput().frontmostBundleIdentifier == bundle {
-                heldPlacements.noteVisit(bundle)
-            }
-        } else if !untouched.isEmpty {
-            // Siblings that were never there follow the settled app. A window that
-            // was there and could not be moved keeps its saved frame.
-            heldPlacements.hold(untouched, seen: live, released: settledNow)
+        finish(final: true)
+    }
+
+    /// Remembers the latest input and drag that arrived while `bundle` was frontmost.
+    private func noteInput(in bundle: String? = nil) {
+        let input = system.userInput()
+        guard let front = bundle ?? input.frontmostBundleIdentifier else { return }
+        let now = monotonicNow()
+        let usedAt = now - input.secondsSinceInput
+        if LateAppLaunchRestore.userMayBeUsing(
+            bundleIdentifier: front,
+            frontmostBundleIdentifier: front,
+            secondsSinceInput: input.secondsSinceInput,
+            secondsSinceWindowMayHaveAppeared: now - frontSince
+        ) {
+            lastUse[front] = max(lastUse[front] ?? 0, usedAt)
         }
-        if restored > 0 {
-            layoutLogger.notice(
-                "Late launch restored=\(restored) bundle=\(bundle) stillMissing=\(pendingRestoreWindows.count)"
-            )
-            onStatus("Restored \(restored) more \(restored == 1 ? "window" : "windows") as \(restored == 1 ? "it" : "they") opened.")
+        let draggedAt = now - input.secondsSinceDrag
+        if draggedAt > frontSince {
+            lastDrag[front] = max(lastDrag[front] ?? 0, draggedAt)
         }
     }
 
@@ -813,23 +829,26 @@ final class LayoutCoordinator {
         configurationKey: String
     ) -> [WindowRecord] {
         guard pendingRestoreKey == configurationKey else { return windows }
+        var result = SnapshotMerge.preservingPending(
+            snapshot: windows,
+            pending: pendingRestoreWindows,
+            settled: pendingRestoreSettled
+        )
         if !heldPlacements.isEmpty {
-            if let front = system.userInput().frontmostBundleIdentifier {
-                heldPlacements.noteVisit(front)
-            }
+            noteInput()
             let running = Set(
                 accessibility.restoreTargets(for: heldPlacements.records, ignoredBundleIdentifiers: [])
                     .map(\.bundleIdentifier)
             )
             heldPlacements.observe(
-                captured: report.windows, running: running, unread: report.timedOutBundleIdentifiers
+                captured: report.windows,
+                running: running,
+                unread: report.timedOutBundleIdentifiers,
+                evidence: HeldPlacements.Evidence(now: monotonicNow(), settle: timing.holdSettle, lastDrag: lastDrag)
             )
+            result = heldPlacements.protecting(result, captured: report.windows)
         }
-        return SnapshotMerge.preservingPending(
-            snapshot: windows,
-            pending: pendingRestoreWindows + heldPlacements.records,
-            settled: pendingRestoreSettled + heldPlacements.released
-        )
+        return result
     }
 
     private func clearPendingLaunchWatch() {
@@ -844,8 +863,9 @@ final class LayoutCoordinator {
     }
 
     func noteUserActivity() {
-        if !heldPlacements.isEmpty, let front = system.userInput().frontmostBundleIdentifier {
-            heldPlacements.noteVisit(front)
+        if let front = system.userInput().frontmostBundleIdentifier, heldPlacements.awaitsFirstSight(front) {
+            // Record where a newly shown window opened before the user moves it.
+            lastSnapshotAt = nil
         }
         guard acceptingSnapshots, accessibility.isTrusted else { return }
         activityWork?.cancel()

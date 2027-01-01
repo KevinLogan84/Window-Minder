@@ -16,6 +16,7 @@ private final class FakeDesk: LayoutAccessibility, LayoutDisplays, LayoutSystem 
     var moves: [String] = []
     var frontmost: String?
     var lastInput: TimeInterval?
+    var lastDrag: TimeInterval?
     var afterCapture: (([WindowRecord]) -> Void)?
     var handler: (@MainActor (LayoutSystemEvent) -> Void)?
 
@@ -43,7 +44,8 @@ private final class FakeDesk: LayoutAccessibility, LayoutDisplays, LayoutSystem 
     func userInput() -> UserInputState {
         UserInputState(
             frontmostBundleIdentifier: frontmost,
-            secondsSinceInput: lastInput.map { ProcessInfo.processInfo.systemUptime - $0 } ?? .infinity
+            secondsSinceInput: lastInput.map { ProcessInfo.processInfo.systemUptime - $0 } ?? .infinity,
+            secondsSinceDrag: lastDrag.map { ProcessInfo.processInfo.systemUptime - $0 } ?? .infinity
         )
     }
     func log(_ message: String, isError: Bool) {}
@@ -58,6 +60,15 @@ private final class FakeDesk: LayoutAccessibility, LayoutDisplays, LayoutSystem 
         send(.appLaunched(bundle))
     }
     func type() { lastInput = ProcessInfo.processInfo.systemUptime }
+    func focus(_ bundle: String) {
+        frontmost = bundle
+        send(.appActivated(bundle))
+    }
+    func drag(_ bundle: String, to window: WindowRecord) {
+        apps[bundle] = [window]
+        lastDrag = ProcessInfo.processInfo.systemUptime
+        lastInput = lastDrag
+    }
     func liveX(_ bundle: String) -> Double? { apps[bundle]?.first?.frame.x }
 
     func capture(_ targets: [ScanCandidate]) -> AXCaptureReport {
@@ -97,7 +108,12 @@ private final class FakeDesk: LayoutAccessibility, LayoutDisplays, LayoutSystem 
                           !LateAppLaunchRestore.userHasPlaced(firstSeen: frame, current: match.live.frame)
                     else { changed.append(match.saved); continue }
                 }
-                if failing.contains(bundle) { failed.append(match.saved); continue }
+                if failing.contains(bundle) {
+                    // A missed move often leaves the window partway there.
+                    apps[bundle]?[match.live.windowIndex].frame.x -= 150
+                    failed.append(match.saved)
+                    continue
+                }
                 apps[bundle]?[match.live.windowIndex].frame = match.saved.frame
                 matched.append(match.saved)
                 moves.append(bundle)
@@ -186,6 +202,7 @@ final class LayoutCoordinatorTests: XCTestCase {
         timing.launchSettle = 0.05
         timing.launchPoll = 0.05
         timing.launchWatch = watch
+        timing.holdSettle = 0.2
         let coordinator = LayoutCoordinator(
             accessibility: desk, displays: desk, work: FakeWork(desk: desk), system: desk,
             store: store, timing: timing,
@@ -260,7 +277,7 @@ final class LayoutCoordinatorTests: XCTestCase {
         save([a], [window("one", "One"), window("slow", "Slow", x: 200)])
         desk.apps = ["one": [window("one", "One", x: 900)]]
         await startAndSettle()
-        desk.frontmost = "slow"
+        desk.focus("slow")
         desk.launch("slow")
         await pause(0.3)
         desk.apps["slow"] = [window("slow", "Slow", x: 700)]
@@ -270,10 +287,40 @@ final class LayoutCoordinatorTests: XCTestCase {
 
         // Untouched, the saved frame survives. Once the user moves it, theirs wins.
         await snapshots()
-        desk.apps["slow"] = [window("slow", "Slow", x: 1000)]
+        await pause(0.3)
+        desk.drag("slow", to: window("slow", "Slow", x: 1000))
         await snapshots()
         await leave()
         XCTAssertEqual(savedX("slow"), 1000)
+    }
+
+    func testUseIsRememberedAfterSwitchingAway() async {
+        prepare(); defer { finish() }
+        save([a], [window("one", "One"), window("slow", "Slow", x: 200)])
+        desk.apps = ["one": [window("one", "One", x: 900)]]
+        await startAndSettle()
+        desk.focus("slow")
+        desk.afterCapture = { [desk] seen in
+            guard seen.map(\.bundleIdentifier) == ["slow"] else { return }
+            desk?.afterCapture = nil
+            desk?.type()
+            desk?.focus("one")
+        }
+        desk.launch("slow", [window("slow", "Slow", x: 700)])
+        await pause(0.4)
+        XCTAssertEqual(desk.liveX("slow"), 700)
+    }
+
+    func testLaterSiblingOfLaunchedAppIsRestored() async {
+        prepare(); defer { finish() }
+        save([a], [window("one", "One"), window("slow", "First", 0, x: 200), window("slow", "Second", 1, x: 800)])
+        desk.apps = ["one": [window("one", "One", x: 900)]]
+        await startAndSettle()
+        desk.launch("slow", [window("slow", "First", x: 500)])
+        await eventually("first window") { desk.liveX("slow") == 200 }
+        desk.apps["slow"]?.append(window("slow", "Second", 1, x: 500))
+        await eventually("second window") { desk.apps["slow"]?.last?.frame.x == 800 }
+        XCTAssertEqual(desk.moves.filter { $0 == "slow" }.count, 2)
     }
 
     func testWindowMovedDuringSettleIsNotMoved() async {
@@ -296,13 +343,16 @@ final class LayoutCoordinatorTests: XCTestCase {
         desk.apps = ["one": [window("one", "One", x: 900)]]
         await startAndSettle(watch: 0.3)
         desk.timedOut = ["busy"]
+        desk.focus("slow")
         desk.launch("slow")
         desk.launch("busy", [window("busy", "Busy", x: 800)])
         await pause(0.7)
         desk.timedOut = []
         desk.apps["slow"] = [window("slow", "Slow", x: 700)]
         await snapshots()
-        // The app adjusting itself in the background is not the user.
+        // The app adjusting itself, even while frontmost, is not the user.
+        await pause(0.3)
+        desk.type()
         desk.apps["slow"] = [window("slow", "Slow", x: 650)]
         await snapshots()
         XCTAssertEqual(desk.moves, ["one"])
@@ -317,6 +367,7 @@ final class LayoutCoordinatorTests: XCTestCase {
         desk.apps = ["one": [window("one", "One", x: 900)]]
         await startAndSettle()
         desk.failing = ["slow"]
+        desk.focus("slow")
         desk.launch("slow", [window("slow", "Slow", x: 700)])
         await pause(0.4)
         await snapshots()

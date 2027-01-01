@@ -76,6 +76,7 @@ enum LayoutSystemEvent {
     case screensWake
     case sessionUnlock
     case appLaunched(String?)
+    case appActivated(String?)
 }
 
 /// Input and focus, used to tell whether the user has started using an app.
@@ -83,6 +84,8 @@ struct UserInputState {
     var frontmostBundleIdentifier: String?
     /// Seconds since the last key press, click, or scroll.
     var secondsSinceInput: TimeInterval
+    /// Seconds since the last mouse drag, the usual way a window is moved.
+    var secondsSinceDrag: TimeInterval = .infinity
 }
 
 @MainActor
@@ -106,5 +109,6 @@ struct LayoutTiming {
     var launchSettle: TimeInterval = 0.4
     var launchPoll: TimeInterval = 1
     var launchWatch: TimeInterval = LateAppLaunchRestore.watchDuration
+    var holdSettle: TimeInterval = LateAppLaunchRestore.holdSettleDuration
     var dragRecheck: TimeInterval = 0.2
 }

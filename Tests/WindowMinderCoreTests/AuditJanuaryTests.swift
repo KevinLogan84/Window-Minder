@@ -143,11 +143,19 @@ final class AuditJanuaryTests: XCTestCase {
             guard !hidden.isEmpty, !live.isEmpty else { continue }
             let merged = merge(saved, live, unseen: hidden.count, frames: hidden.map(\.frame))
             let titles = Set(merged.map(\.windowTitle))
-            for h in hidden { XCTAssertTrue(titles.contains(h.windowTitle)) }
-            XCTAssertEqual(merged.count, live.count + hidden.count)
+            if !live.contains(where: { $0.windowTitle == "New" }) {
+                for h in hidden { XCTAssertTrue(titles.contains(h.windowTitle)) }
+            }
+            XCTAssertEqual(merged.count, max(saved.count, live.count))
             XCTAssertLessThanOrEqual(merge(saved, live, unseen: hidden.count).count, max(saved.count, live.count))
         }
         XCTAssertGreaterThan(added, 0)
+    }
+
+    func testHiddenHelperAtTheSameSpotDoesNotDuplicate() {
+        let saved = [w("Tab1", 0, x: 100)]
+        XCTAssertEqual(merge(saved, [w("Tab2", 0, x: 100)], unseen: 1, frames: [saved[0].frame]).map(\.windowTitle), ["Tab2"])
+        XCTAssertEqual(merge(saved, [w("Tab2", 0, x: 900)], unseen: 1, frames: [saved[0].frame]).map(\.windowTitle), ["Tab2"])
     }
 
     func testRepeatedCyclesDoNotGrowLayouts() {
@@ -155,21 +163,23 @@ final class AuditJanuaryTests: XCTestCase {
         var withHelper = [w("Inbox", 0, x: 100), w("News", 1, x: 900)]
         var withHidden = withHelper + [hidden]
         var stored = withHidden
+        var churn = withHelper
         for cycle in 0..<40 {
             let renamed = w("Tab \(cycle)", 0, x: cycle % 3 == 0 ? 900 : 1300)
             let fixed = w("Inbox", 0, x: 100)
-            var live = cycle % 2 == 0 ? [renamed, fixed] : [fixed, renamed]
-            if cycle % 5 == 0 { live.append(w("Extra \(cycle)", 0, x: 2700)) }
-            live = WindowBundleIndex.reindexing(live)
+            let live = WindowBundleIndex.reindexing(cycle % 2 == 0 ? [renamed, fixed] : [fixed, renamed])
             withHelper = merge(withHelper, live, unseen: 1)
-            XCTAssertLessThanOrEqual(withHelper.count, max(3, live.count))
+            XCTAssertEqual(withHelper.count, 2)
             withHidden = merge(withHidden, live, unseen: 1, frames: [hidden.frame])
-            XCTAssertEqual(withHidden.count, live.count + 1)
+            XCTAssertEqual(withHidden.count, 3)
             XCTAssertTrue(withHidden.contains { $0.windowTitle == "Hidden" })
             stored = LayoutOverwrite.prepareStore(existing: stored, captured: live, runningBundleIdentifiers: [app],
                                                   unseenWindowCountByBundle: [app: 1],
                                                   unseenFramesByBundle: [app: [hidden.frame]]).windows
-            XCTAssertEqual(stored.count, live.count + 1)
+            XCTAssertEqual(stored.count, 3)
+            let busy = WindowBundleIndex.reindexing(cycle % 4 == 0 ? live + [w("Extra \(cycle)", 0, x: 2700)] : live)
+            churn = merge(churn, busy, unseen: 1, frames: [w("", 0, x: 100).frame])
+            XCTAssertLessThanOrEqual(churn.count, 3)
         }
     }
 
@@ -208,16 +218,40 @@ final class AuditJanuaryTests: XCTestCase {
     func testHeldPlacementsSurviveReorderAndRelaunch() {
         var held = HeldPlacements()
         let saved = [w("A", 0, x: 0), w("B", 1, x: 700)]
-        held.hold(saved, seen: [w("A1", 0, x: 300), w("B1", 1, x: 1000)])
-        held.noteVisit(app)
-        held.observe(captured: [w("B2", 0, x: 1000), w("A2", 1, x: 300)], running: [app], unread: [])
+        held.hold(saved)
+        func see(_ live: [WindowRecord], _ now: Double, drag: Double? = nil, running: Bool = true, unread: Bool = false) {
+            held.observe(captured: live, running: running ? [app] : [], unread: unread ? [app] : [],
+                         evidence: .init(now: now, settle: 5, lastDrag: drag.map { [app: $0] } ?? [:]))
+        }
+        see([w("A1", 0, x: 300), w("B1", 1, x: 1000)], 0)
+        see([w("A1", 0, x: 350), w("B1", 1, x: 1000)], 2, drag: 1)
+        XCTAssertEqual(held.records.count, 2, "still settling")
+        see([w("B2", 0, x: 1000), w("A2", 1, x: 350)], 10, drag: 9)
+        see([w("B2", 0, x: 1000), w("A2", 1, x: 400)], 20)
+        see([], 25, unread: true)
         XCTAssertEqual(held.records.count, 2)
-        held.observe(captured: [], running: [app], unread: [app])
-        held.observe(captured: [], running: [], unread: [])
-        held.observe(captured: [w("A", 0, x: 500), w("B", 1, x: 1200)], running: [app], unread: [])
+        see([], 30, running: false)
+        see([w("A", 0, x: 500), w("B", 1, x: 1200)], 40)
         XCTAssertEqual(held.records.count, 2)
-        held.noteVisit(app)
-        held.observe(captured: [w("A", 0, x: 50), w("B", 1, x: 1200)], running: [app], unread: [])
+
+        see([w("A", 0, x: 50), w("B", 1, x: 1200)], 50, drag: 49)
         XCTAssertEqual(held.records.map(\.windowTitle), ["B"])
+        // Titles change and B comes forward: A's frame stays A's.
+        let swapped = [w("B9", 0, x: 1200), w("A9", 1, x: 50)]
+        see(swapped, 60)
+        XCTAssertEqual(held.protecting(swapped, captured: swapped).map(\.frame.x), [700, 50])
+        // A closes: B is still protected, then released by a drag.
+        let alone = [w("B", 0, x: 1200)]
+        see(alone, 70)
+        XCTAssertEqual(held.protecting(alone, captured: alone).map(\.frame.x), [700])
+        see([w("B", 0, x: 1500)], 80, drag: 79)
+        XCTAssertTrue(held.isEmpty)
+    }
+
+    func testEarlierReadDoesNotConfuseANewWindow() {
+        let first = [w("A", 0, x: 100)]
+        let now = [w("B", 0, x: 600), w("A", 1, x: 100)]
+        XCTAssertNil(LateAppLaunchRestore.earlierRead(of: now[0], in: first, now: now))
+        XCTAssertEqual(LateAppLaunchRestore.earlierRead(of: now[1], in: first, now: now), first[0])
     }
 }

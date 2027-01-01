@@ -62,6 +62,15 @@ final class LiveLayoutSystem: LayoutSystem {
                 .bundleIdentifier
             MainActor.assumeIsolated { handler(.appLaunched(bundle)) }
         })
+        observers.append(workspace.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            let bundle = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
+                .bundleIdentifier
+            MainActor.assumeIsolated { handler(.appActivated(bundle)) }
+        })
     }
 
     /// Only the time since the last input is read, never its content.
@@ -70,7 +79,8 @@ final class LiveLayoutSystem: LayoutSystem {
         let idle = kinds.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min()
         return UserInputState(
             frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-            secondsSinceInput: idle ?? .infinity
+            secondsSinceInput: idle ?? .infinity,
+            secondsSinceDrag: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged)
         )
     }
 

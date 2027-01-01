@@ -57,6 +57,7 @@ public func CGDisplayRegisterReconfigurationCallback(
 public enum CGEventType: UInt32 {
     case leftMouseDown = 1
     case rightMouseDown = 3
+    case leftMouseDragged = 6
     case keyDown = 10
     case scrollWheel = 22
 }
