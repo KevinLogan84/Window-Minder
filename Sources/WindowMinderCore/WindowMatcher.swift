@@ -56,6 +56,31 @@ public enum WindowMatcher {
         live: [WindowRecord],
         ignoredBundleIdentifiers: Set<String> = []
     ) -> [WindowMatch] {
+        match(saved: saved, live: live, ignoredBundleIdentifiers: ignoredBundleIdentifiers, census: nil)
+    }
+
+    /// Pairing for merging a capture into saved records. For an app that has
+    /// windows Accessibility cannot see, position decides before list order, so
+    /// the record kept for another Space is the window that is really there.
+    static func matchForMerge(
+        saved: [WindowRecord],
+        live: [WindowRecord],
+        census: MergeCensus
+    ) -> [WindowMatch] {
+        match(saved: saved, live: live, ignoredBundleIdentifiers: [], census: census)
+    }
+
+    struct MergeCensus {
+        var counts: [String: Int]
+        var frames: [String: [WMRect]]
+    }
+
+    private static func match(
+        saved: [WindowRecord],
+        live: [WindowRecord],
+        ignoredBundleIdentifiers: Set<String>,
+        census: MergeCensus?
+    ) -> [WindowMatch] {
         let ignored = ignoredBundleIdentifiers.union([WindowMinderIdentity.bundleIdentifier])
         let savedWindows = saved.filter { isEligible($0, ignored: ignored) }
         let liveWindows = live.filter { isEligible($0, ignored: ignored) }
@@ -110,6 +135,22 @@ public enum WindowMatcher {
 
             let stillUnmatched = unmatchedSaved.filter { !matchedByTitle.contains($0) }
             let unusedAtFallback = liveIndexes.filter { !usedLive.contains($0) }
+            if let census, census.counts[bundleID, default: 0] > 0 {
+                let pairs = mergePairs(
+                    savedIndexes: stillUnmatched,
+                    liveIndexes: unusedAtFallback,
+                    savedWindows: savedWindows,
+                    liveWindows: liveWindows,
+                    unseenFrames: census.frames[bundleID] ?? [],
+                    allLive: liveIndexes.map { liveWindows[$0].frame },
+                    fewerLive: liveIndexes.count < savedIndexes.count
+                )
+                for pair in pairs {
+                    matches.append(WindowMatch(saved: savedWindows[pair.saved], live: liveWindows[pair.live]))
+                    usedLive.insert(pair.live)
+                }
+                continue
+            }
             // Frames are used only when every unmatched live window is still
             // essentially at a saved frame, as in a reorder. Windows moved far
             // keep index order, and the pairing does not depend on visit order.
@@ -140,6 +181,27 @@ public enum WindowMatcher {
                     .sorted { liveWindows[$0].windowTitle < liveWindows[$1].windowTitle }
                 guard let liveIndex = candidates.first else { continue }
                 matches.append(WindowMatch(saved: record, live: liveWindows[liveIndex]))
+                usedLive.insert(liveIndex)
+            }
+
+            // The pairs above are final. One window left on each side, each of whose
+            // places in the list went to another window, has a single possible pairing.
+            guard savedIndexes.count == liveIndexes.count else { continue }
+            let leftoverSaved = remainingSaved.filter { savedIndex in
+                !matches.contains { $0.saved == savedWindows[savedIndex] }
+            }
+            let leftoverLive = liveIndexes.filter { !usedLive.contains($0) }
+            guard leftoverSaved.count == 1, leftoverLive.count == 1 else { continue }
+            let savedIndex = leftoverSaved[0]
+            let liveIndex = leftoverLive[0]
+            let savedSlotTaken = liveIndexes.contains {
+                usedLive.contains($0) && liveWindows[$0].windowIndex == savedWindows[savedIndex].windowIndex
+            }
+            let liveSlotTaken = savedIndexes.contains {
+                $0 != savedIndex && savedWindows[$0].windowIndex == liveWindows[liveIndex].windowIndex
+            }
+            if savedSlotTaken, liveSlotTaken {
+                matches.append(WindowMatch(saved: savedWindows[savedIndex], live: liveWindows[liveIndex]))
                 usedLive.insert(liveIndex)
             }
         }
@@ -184,6 +246,101 @@ public enum WindowMatcher {
             if !nearLive { return false }
         }
         return true
+    }
+
+    /// Order: a live window alone at one saved frame; then saved records that sit
+    /// where an unseen window is are set aside, one per unseen window; then list
+    /// order; then whatever is left, so a live window is never added beside its
+    /// own unclaimed record.
+    private static func mergePairs(
+        savedIndexes: [Int],
+        liveIndexes: [Int],
+        savedWindows: [WindowRecord],
+        liveWindows: [WindowRecord],
+        unseenFrames: [WMRect],
+        allLive: [WMRect],
+        fewerLive: Bool
+    ) -> [(saved: Int, live: Int)] {
+        var openSaved = savedIndexes
+        var openLive = liveIndexes.sorted { liveWindows[$0].windowIndex < liveWindows[$1].windowIndex }
+        var pairs: [(saved: Int, live: Int)] = []
+        func take(_ saved: Int, _ live: Int) {
+            pairs.append((saved, live))
+            openSaved.removeAll { $0 == saved }
+            openLive.removeAll { $0 == live }
+        }
+        func near(_ saved: Int, _ live: Int) -> Bool {
+            framesAreNear(savedWindows[saved].frame, liveWindows[live].frame)
+        }
+        if !unseenFrames.isEmpty {
+            // Cascaded windows overlap, so an exact spot is claimed before a near one.
+            for live in openLive {
+                let frame = liveWindows[live].frame
+                let exact = openSaved.filter { !LateAppLaunchRestore.userHasPlaced(firstSeen: savedWindows[$0].frame, current: frame) }
+                guard exact.count == 1, let saved = exact.first,
+                      openLive.filter({ !LateAppLaunchRestore.userHasPlaced(firstSeen: frame, current: liveWindows[$0].frame) }).count == 1,
+                      !unseenFrames.contains(where: { !LateAppLaunchRestore.userHasPlaced(firstSeen: $0, current: frame) })
+                else { continue }
+                take(saved, live)
+            }
+        }
+        if fewerLive || !unseenFrames.isEmpty {
+            for live in openLive {
+                let candidates = openSaved.filter { near($0, live) }
+                guard candidates.count == 1, let saved = candidates.first else { continue }
+                guard openLive.filter({ near(saved, $0) }).count == 1 else { continue }
+                guard !unseenFrames.contains(where: { framesAreNear(savedWindows[saved].frame, $0) }) else { continue }
+                take(saved, live)
+            }
+        } else if framesAreStrongEvidence(
+            savedIndexes: openSaved, liveIndexes: openLive, savedWindows: savedWindows, liveWindows: liveWindows
+        ) {
+            for pair in pairByNearestFrame(
+                savedIndexes: openSaved, liveIndexes: openLive, savedWindows: savedWindows, liveWindows: liveWindows
+            ) {
+                take(pair.saved, pair.live)
+            }
+        }
+        var reserved: [Int] = []
+        var claims: [(saved: Int, unseen: Int, distance: Double)] = []
+        // A hidden window under a visible one is often an inactive tab or helper.
+        // It may claim only surplus records, or it would duplicate the visible window.
+        let overlapping = Set(unseenFrames.indices.filter { offset in
+            allLive.contains { framesAreNear($0, unseenFrames[offset]) }
+        })
+        for saved in openSaved {
+            for (offset, frame) in unseenFrames.enumerated() where framesAreNear(savedWindows[saved].frame, frame) {
+                let sizeGap = abs(savedWindows[saved].frame.width - frame.width) + abs(savedWindows[saved].frame.height - frame.height)
+                claims.append((saved, offset, frameDistance(savedWindows[saved].frame, frame) + sizeGap * sizeGap))
+            }
+        }
+        claims.sort { lhs, rhs in
+            if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
+            if lhs.saved != rhs.saved { return lhs.saved < rhs.saved }
+            return lhs.unseen < rhs.unseen
+        }
+        var usedUnseen = Set<Int>()
+        let surplus = max(0, openSaved.count - openLive.count)
+        for claim in claims where !reserved.contains(claim.saved) && !usedUnseen.contains(claim.unseen) {
+            if overlapping.contains(claim.unseen), reserved.count >= surplus { continue }
+            reserved.append(claim.saved)
+            usedUnseen.insert(claim.unseen)
+        }
+        openSaved.removeAll { reserved.contains($0) }
+        for saved in openSaved {
+            if let live = openLive.first(where: { liveWindows[$0].windowIndex == savedWindows[saved].windowIndex }) {
+                take(saved, live)
+            }
+        }
+        for (saved, live) in zip(openSaved, openLive) {
+            take(saved, live)
+        }
+        return pairs
+    }
+
+    /// True when `frame` is close enough to `other` to be the same window.
+    static func isSameSpot(_ frame: WMRect, _ other: WMRect) -> Bool {
+        framesAreNear(frame, other)
     }
 
     /// Assigns nearest frames globally, shortest distance first, so the result

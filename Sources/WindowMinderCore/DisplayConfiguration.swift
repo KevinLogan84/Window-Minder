@@ -846,54 +846,38 @@ public enum WindowPlacement {
 
     /// Two panels with the same EDID token (often serial 0) cannot be told apart
     /// by identity alone. UUID is stable for this boot, so a swap in Displays
-    /// settings still follows the physical panel. If the UUID changed, left-to-right
-    /// is used only while the arrangement is unchanged; otherwise the window stays
-    /// on the display whose origin is closest to the saved origin.
+    /// settings still follows the physical panel. Panels whose UUID changed are
+    /// paired left to right with the panels no UUID claimed. Each current panel
+    /// is used once, so two saved panels never collapse onto one.
     private static func disambiguate(
         _ source: DisplayDescriptor,
         savedGroup: [DisplayDescriptor],
         currentGroup: [DisplayDescriptor]
     ) -> DisplayDescriptor? {
-        let sourceUUID = source.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !sourceUUID.isEmpty {
-            let uuidMatches = currentGroup.filter {
-                $0.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sourceUUID
-            }
-            if uuidMatches.count == 1 {
-                return uuidMatches[0]
-            }
+        func normalized(_ display: DisplayDescriptor) -> String {
+            display.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
-        if arrangementUnchanged(saved: savedGroup, current: currentGroup) {
-            let savedOrdered = savedGroup.sorted(by: leftToRight)
-            let currentOrdered = currentGroup.sorted(by: leftToRight)
-            guard let index = savedOrdered.firstIndex(of: source), index < currentOrdered.count else { return nil }
-            return currentOrdered[index]
+        let savedOrdered = savedGroup.sorted(by: leftToRight)
+        let currentOrdered = currentGroup.sorted(by: leftToRight)
+        var assignment: [Int: Int] = [:]
+        var claimed = Set<Int>()
+        for (savedIndex, display) in savedOrdered.enumerated() {
+            let uuid = normalized(display)
+            guard !uuid.isEmpty else { continue }
+            let candidates = currentOrdered.indices.filter { normalized(currentOrdered[$0]) == uuid }
+            guard candidates.count == 1, let index = candidates.first, !claimed.contains(index) else { continue }
+            assignment[savedIndex] = index
+            claimed.insert(index)
         }
-        return currentGroup.min { lhs, rhs in
-            originDistance(source.frame, lhs.frame) < originDistance(source.frame, rhs.frame)
+        let openSaved = savedOrdered.indices.filter { assignment[$0] == nil }
+        let openCurrent = currentOrdered.indices.filter { !claimed.contains($0) }
+        for (savedIndex, index) in zip(openSaved, openCurrent) {
+            assignment[savedIndex] = index
         }
-    }
-
-    private static func arrangementUnchanged(saved: [DisplayDescriptor], current: [DisplayDescriptor]) -> Bool {
-        let savedOrdered = saved.sorted(by: leftToRight)
-        let currentOrdered = current.sorted(by: leftToRight)
-        guard savedOrdered.count == currentOrdered.count else { return false }
-        for (savedDisplay, currentDisplay) in zip(savedOrdered, currentOrdered) {
-            if savedDisplay.frame.x != currentDisplay.frame.x || savedDisplay.frame.y != currentDisplay.frame.y {
-                // Origins can jitter by a point on replug. A swap moves them much farther.
-                if abs(savedDisplay.frame.x - currentDisplay.frame.x) > 8
-                    || abs(savedDisplay.frame.y - currentDisplay.frame.y) > 8 {
-                    return false
-                }
-            }
+        guard let savedIndex = savedOrdered.firstIndex(of: source), let index = assignment[savedIndex] else {
+            return nil
         }
-        return true
-    }
-
-    private static func originDistance(_ lhs: WMRect, _ rhs: WMRect) -> Double {
-        let dx = lhs.x - rhs.x
-        let dy = lhs.y - rhs.y
-        return dx * dx + dy * dy
+        return currentOrdered[index]
     }
 
     private static func sameGeometry(_ candidate: DisplayDescriptor, _ source: DisplayDescriptor) -> Bool {

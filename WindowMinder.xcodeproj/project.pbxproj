@@ -10,9 +10,9 @@
 		3FC66543C9B4B75D16D20704 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F66CBCC257703DC1D1EDFDA3 /* AppDelegate.swift */; };
 		D852C32E5C507AFF8FF7AAA7 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A226F914942935561D8E342 /* AppModel.swift */; };
 		9977B8D1EB742EBBE3AE9B37 /* DisplayCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 572FDE2BCEDC9C6893948D10 /* DisplayCatalog.swift */; };
+		C49D08F7C31F69E0F75C91A6 /* LiveLayoutEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0183C36B8E869AEECB1EFB4 /* LiveLayoutEnvironment.swift */; };
 		6B5F81929092FDE5C308CCC3 /* HotkeyCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 832DAB977FDA4D5FE091AA95 /* HotkeyCenter.swift */; };
 		B9A61E12D42AE70A717AA97D /* HotkeyFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72AAE90E1BE261B9E0719DDA /* HotkeyFormatting.swift */; };
-		270FFF3A65E353C1CD2DC331 /* LayoutCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F18F19943F5D4274E2AA7A82 /* LayoutCoordinator.swift */; };
 		DEF637DD8762ADA7F99D6474 /* LoginItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1D9A64D56C188585C7F796 /* LoginItemController.swift */; };
 		CDBCBCB8F8EEE5B5CB8B040F /* StatusMenuController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91E40FAD7756C93B4C6E557D /* StatusMenuController.swift */; };
 		A029FA2C7A955768257E12F1 /* PreferencesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9616A6D9CC865CBB48671F4 /* PreferencesView.swift */; };
@@ -22,6 +22,9 @@
 		39858E426A55F22A38C69089 /* DisplayConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAB7667E86805BE8634BC811 /* DisplayConfiguration.swift */; };
 		F3EF1D3EF3BAFC812800DB98 /* LayoutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FB0E8F7E05149E7168F2AE /* LayoutStore.swift */; };
 		B4078944B90D47749B5480AC /* SHA256.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10CC3E595776FCCE90E2A10C /* SHA256.swift */; };
+		BD3580699A33863B48DDC364 /* PendingLaunchGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19E614766ABDD2DB09977A2 /* PendingLaunchGuard.swift */; };
+		A70B9C279DE221F98DFCF75B /* LayoutEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED284A88E9A4D6C5023501B4 /* LayoutEnvironment.swift */; };
+		F3E9E28F50BBC9114CD9014B /* LayoutCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18747AF700C6F2BA28F64CD3 /* LayoutCoordinator.swift */; };
 		CC8356EA0063A1D9CC24BFBD /* SavedLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0633D9F40A799AB8F67063 /* SavedLayout.swift */; };
 		E78DA8F1AABC927A6A6B1588 /* WMGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = D593DCA3E7D911F5E022FF6C /* WMGeometry.swift */; };
 		7E10C4E0923B9A7829C586CA /* WindowMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C33C3F2E51A66FA353B276F2 /* WindowMatcher.swift */; };
@@ -46,6 +49,9 @@
 		69DDCCE15F5051946E0DA90E /* DisplayConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAB7667E86805BE8634BC811 /* DisplayConfiguration.swift */; };
 		4F99FBD051E73B0C5446D15F /* LayoutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FB0E8F7E05149E7168F2AE /* LayoutStore.swift */; };
 		666A194B8DC933CF7F9D4DAB /* SHA256.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10CC3E595776FCCE90E2A10C /* SHA256.swift */; };
+		1ABEC67D301F319305065F78 /* PendingLaunchGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19E614766ABDD2DB09977A2 /* PendingLaunchGuard.swift */; };
+		788D18363B9E28E0D990BDC6 /* LayoutEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED284A88E9A4D6C5023501B4 /* LayoutEnvironment.swift */; };
+		78D724B289F7A7CB9B3030E1 /* LayoutCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18747AF700C6F2BA28F64CD3 /* LayoutCoordinator.swift */; };
 		0DC6F24F2358ABFF041F3BC3 /* SavedLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0633D9F40A799AB8F67063 /* SavedLayout.swift */; };
 		7B5E6A2D2D1EF30D3D322FA7 /* WMGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = D593DCA3E7D911F5E022FF6C /* WMGeometry.swift */; };
 		37D15EBB323F18B32FEFF903 /* WindowMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C33C3F2E51A66FA353B276F2 /* WindowMatcher.swift */; };
@@ -61,6 +67,8 @@
 		C4E8B1A27F903D64B5C2E1A0 /* DisplayRestoreCoalescerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F9C2B38A014E75C6D3F2B1 /* DisplayRestoreCoalescerTests.swift */; };
 		110541198E57E0EDDDDBE939 /* LayoutStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC24C02E957ACD05131042E /* LayoutStoreTests.swift */; };
 		BF4FBD4F17668E4BE0309CD9 /* SHA256Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4F42669B7DF06A7EDDC548 /* SHA256Tests.swift */; };
+		4E525E625E56A18B1F7C709A /* AuditJanuaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3BADFB820638E0C06EBF8B /* AuditJanuaryTests.swift */; };
+		A9E9FC301A25C24E7470B859 /* LayoutCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F7BED3361E1F2B165F76F28 /* LayoutCoordinatorTests.swift */; };
 		FE0BEBB69A0BB48DB868684E /* WindowMatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C75633071EC6AF705543D7D /* WindowMatcherTests.swift */; };
 		025E8B36822F30A09ECD3CFE /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AA13BB3408EA76CFEFD3571 /* XCTest.framework */; };
 		C8F5B2D10E3A49B7C4D6F8E2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B7E4A1C09D2F48A6B3C5E7D1 /* Assets.xcassets */; };
@@ -70,9 +78,9 @@
 		F66CBCC257703DC1D1EDFDA3 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		2A226F914942935561D8E342 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		572FDE2BCEDC9C6893948D10 /* DisplayCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayCatalog.swift; sourceTree = "<group>"; };
+		F0183C36B8E869AEECB1EFB4 /* LiveLayoutEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveLayoutEnvironment.swift; sourceTree = "<group>"; };
 		832DAB977FDA4D5FE091AA95 /* HotkeyCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyCenter.swift; sourceTree = "<group>"; };
 		72AAE90E1BE261B9E0719DDA /* HotkeyFormatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyFormatting.swift; sourceTree = "<group>"; };
-		F18F19943F5D4274E2AA7A82 /* LayoutCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCoordinator.swift; sourceTree = "<group>"; };
 		DB1D9A64D56C188585C7F796 /* LoginItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemController.swift; sourceTree = "<group>"; };
 		91E40FAD7756C93B4C6E557D /* StatusMenuController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuController.swift; sourceTree = "<group>"; };
 		C9616A6D9CC865CBB48671F4 /* PreferencesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesView.swift; sourceTree = "<group>"; };
@@ -82,6 +90,9 @@
 		BAB7667E86805BE8634BC811 /* DisplayConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayConfiguration.swift; sourceTree = "<group>"; };
 		66FB0E8F7E05149E7168F2AE /* LayoutStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutStore.swift; sourceTree = "<group>"; };
 		10CC3E595776FCCE90E2A10C /* SHA256.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SHA256.swift; sourceTree = "<group>"; };
+		D19E614766ABDD2DB09977A2 /* PendingLaunchGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingLaunchGuard.swift; sourceTree = "<group>"; };
+		ED284A88E9A4D6C5023501B4 /* LayoutEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutEnvironment.swift; sourceTree = "<group>"; };
+		18747AF700C6F2BA28F64CD3 /* LayoutCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCoordinator.swift; sourceTree = "<group>"; };
 		3B0633D9F40A799AB8F67063 /* SavedLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedLayout.swift; sourceTree = "<group>"; };
 		D593DCA3E7D911F5E022FF6C /* WMGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WMGeometry.swift; sourceTree = "<group>"; };
 		C33C3F2E51A66FA353B276F2 /* WindowMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMatcher.swift; sourceTree = "<group>"; };
@@ -105,6 +116,8 @@
 		D5F9C2B38A014E75C6D3F2B1 /* DisplayRestoreCoalescerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayRestoreCoalescerTests.swift; sourceTree = "<group>"; };
 		AAC24C02E957ACD05131042E /* LayoutStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutStoreTests.swift; sourceTree = "<group>"; };
 		9F4F42669B7DF06A7EDDC548 /* SHA256Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SHA256Tests.swift; sourceTree = "<group>"; };
+		5C3BADFB820638E0C06EBF8B /* AuditJanuaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuditJanuaryTests.swift; sourceTree = "<group>"; };
+		4F7BED3361E1F2B165F76F28 /* LayoutCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCoordinatorTests.swift; sourceTree = "<group>"; };
 		5C75633071EC6AF705543D7D /* WindowMatcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMatcherTests.swift; sourceTree = "<group>"; };
 		C1D23BEB50C0A1ADC91C812C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B7E4A1C09D2F48A6B3C5E7D1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -147,9 +160,9 @@
 				F66CBCC257703DC1D1EDFDA3 /* AppDelegate.swift */,
 				2A226F914942935561D8E342 /* AppModel.swift */,
 				572FDE2BCEDC9C6893948D10 /* DisplayCatalog.swift */,
+				F0183C36B8E869AEECB1EFB4 /* LiveLayoutEnvironment.swift */,
 				832DAB977FDA4D5FE091AA95 /* HotkeyCenter.swift */,
 				72AAE90E1BE261B9E0719DDA /* HotkeyFormatting.swift */,
-				F18F19943F5D4274E2AA7A82 /* LayoutCoordinator.swift */,
 				DB1D9A64D56C188585C7F796 /* LoginItemController.swift */,
 				91E40FAD7756C93B4C6E557D /* StatusMenuController.swift */,
 				E3F6B8D07A92B5C6E7F8091A /* SettingsWindowPresenter.swift */,
@@ -170,6 +183,9 @@
 				BAB7667E86805BE8634BC811 /* DisplayConfiguration.swift */,
 				66FB0E8F7E05149E7168F2AE /* LayoutStore.swift */,
 				10CC3E595776FCCE90E2A10C /* SHA256.swift */,
+				D19E614766ABDD2DB09977A2 /* PendingLaunchGuard.swift */,
+				ED284A88E9A4D6C5023501B4 /* LayoutEnvironment.swift */,
+				18747AF700C6F2BA28F64CD3 /* LayoutCoordinator.swift */,
 				3B0633D9F40A799AB8F67063 /* SavedLayout.swift */,
 				D593DCA3E7D911F5E022FF6C /* WMGeometry.swift */,
 				C33C3F2E51A66FA353B276F2 /* WindowMatcher.swift */,
@@ -202,6 +218,8 @@
 				D5F9C2B38A014E75C6D3F2B1 /* DisplayRestoreCoalescerTests.swift */,
 				AAC24C02E957ACD05131042E /* LayoutStoreTests.swift */,
 				9F4F42669B7DF06A7EDDC548 /* SHA256Tests.swift */,
+				5C3BADFB820638E0C06EBF8B /* AuditJanuaryTests.swift */,
+				4F7BED3361E1F2B165F76F28 /* LayoutCoordinatorTests.swift */,
 				C1D4F6B85E7093A4C5D6E7F8 /* SettingsWindowPlannerTests.swift */,
 				5C75633071EC6AF705543D7D /* WindowMatcherTests.swift */,
 				8B4D1F6A2C904E73B5A8D1C6 /* AppStatusTests.swift */,
@@ -267,9 +285,9 @@
 				3FC66543C9B4B75D16D20704 /* AppDelegate.swift in Sources */,
 				D852C32E5C507AFF8FF7AAA7 /* AppModel.swift in Sources */,
 				9977B8D1EB742EBBE3AE9B37 /* DisplayCatalog.swift in Sources */,
+				C49D08F7C31F69E0F75C91A6 /* LiveLayoutEnvironment.swift in Sources */,
 				6B5F81929092FDE5C308CCC3 /* HotkeyCenter.swift in Sources */,
 				B9A61E12D42AE70A717AA97D /* HotkeyFormatting.swift in Sources */,
-				270FFF3A65E353C1CD2DC331 /* LayoutCoordinator.swift in Sources */,
 				DEF637DD8762ADA7F99D6474 /* LoginItemController.swift in Sources */,
 				CDBCBCB8F8EEE5B5CB8B040F /* StatusMenuController.swift in Sources */,
 				F4A7C9E18B03C6D7F8091A2B /* SettingsWindowPresenter.swift in Sources */,
@@ -284,6 +302,9 @@
 				39858E426A55F22A38C69089 /* DisplayConfiguration.swift in Sources */,
 				F3EF1D3EF3BAFC812800DB98 /* LayoutStore.swift in Sources */,
 				B4078944B90D47749B5480AC /* SHA256.swift in Sources */,
+				BD3580699A33863B48DDC364 /* PendingLaunchGuard.swift in Sources */,
+				A70B9C279DE221F98DFCF75B /* LayoutEnvironment.swift in Sources */,
+				F3E9E28F50BBC9114CD9014B /* LayoutCoordinator.swift in Sources */,
 				CC8356EA0063A1D9CC24BFBD /* SavedLayout.swift in Sources */,
 				E78DA8F1AABC927A6A6B1588 /* WMGeometry.swift in Sources */,
 				7E10C4E0923B9A7829C586CA /* WindowMatcher.swift in Sources */,
@@ -302,6 +323,9 @@
 				69DDCCE15F5051946E0DA90E /* DisplayConfiguration.swift in Sources */,
 				4F99FBD051E73B0C5446D15F /* LayoutStore.swift in Sources */,
 				666A194B8DC933CF7F9D4DAB /* SHA256.swift in Sources */,
+				1ABEC67D301F319305065F78 /* PendingLaunchGuard.swift in Sources */,
+				788D18363B9E28E0D990BDC6 /* LayoutEnvironment.swift in Sources */,
+				78D724B289F7A7CB9B3030E1 /* LayoutCoordinator.swift in Sources */,
 				0DC6F24F2358ABFF041F3BC3 /* SavedLayout.swift in Sources */,
 				7B5E6A2D2D1EF30D3D322FA7 /* WMGeometry.swift in Sources */,
 				37D15EBB323F18B32FEFF903 /* WindowMatcher.swift in Sources */,
@@ -324,6 +348,8 @@
 				C4E8B1A27F903D64B5C2E1A0 /* DisplayRestoreCoalescerTests.swift in Sources */,
 				110541198E57E0EDDDDBE939 /* LayoutStoreTests.swift in Sources */,
 				BF4FBD4F17668E4BE0309CD9 /* SHA256Tests.swift in Sources */,
+				4E525E625E56A18B1F7C709A /* AuditJanuaryTests.swift in Sources */,
+				A9E9FC301A25C24E7470B859 /* LayoutCoordinatorTests.swift in Sources */,
 				FE0BEBB69A0BB48DB868684E /* WindowMatcherTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -421,7 +447,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -430,7 +456,7 @@
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -454,13 +480,13 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -483,7 +509,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -492,7 +518,7 @@
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -528,13 +554,13 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -569,7 +595,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -578,7 +604,7 @@
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -612,13 +638,13 @@
 				CODE_SIGNING_REQUIRED = NO;
 				DEVELOPMENT_TEAM = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.1.7;
+				MARKETING_VERSION = 1.1.8;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

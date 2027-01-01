@@ -374,14 +374,16 @@ public enum SnapshotMerge {
         captured: [WindowRecord],
         runningBundleIdentifiers: Set<String>? = nil,
         unreadBundleIdentifiers: Set<String> = [],
-        unseenWindowCountByBundle: [String: Int] = [:]
+        unseenWindowCountByBundle: [String: Int] = [:],
+        unseenFramesByBundle: [String: [WMRect]] = [:]
     ) -> [WindowRecord] {
         LayoutWindowMerge.keepingClosed(
             saved: saved,
             captured: captured,
             runningBundleIdentifiers: runningBundleIdentifiers,
             unreadBundleIdentifiers: unreadBundleIdentifiers,
-            unseenWindowCountByBundle: unseenWindowCountByBundle
+            unseenWindowCountByBundle: unseenWindowCountByBundle,
+            unseenFramesByBundle: unseenFramesByBundle
         ).windows
     }
 
@@ -449,9 +451,14 @@ public enum LayoutWindowMerge {
         captured: [WindowRecord],
         runningBundleIdentifiers: Set<String>? = nil,
         unreadBundleIdentifiers: Set<String> = [],
-        unseenWindowCountByBundle: [String: Int] = [:]
+        unseenWindowCountByBundle: [String: Int] = [:],
+        unseenFramesByBundle: [String: [WMRect]] = [:]
     ) -> LayoutWindowMergeResult {
-        let matches = WindowMatcher.match(saved: saved, live: captured)
+        let matches = WindowMatcher.matchForMerge(
+            saved: saved,
+            live: captured,
+            census: WindowMatcher.MergeCensus(counts: unseenWindowCountByBundle, frames: unseenFramesByBundle)
+        )
         var matched = matches.map(\.saved)
         var usedIndexesByBundle: [String: Set<Int>] = [:]
         for record in captured where !record.bundleIdentifier.isEmpty {
@@ -465,7 +472,20 @@ public enum LayoutWindowMerge {
         let running = runningBundleIdentifiers ?? capturedBundles
         var keptAllowance = unseenWindowCountByBundle
         var kept: [WindowRecord] = []
-        for record in saved {
+        // When the allowance is short, records that sit where an unseen window is go first.
+        var order = Array(saved.indices)
+        if !unseenFramesByBundle.isEmpty {
+            func confirmed(_ index: Int) -> Bool {
+                let record = saved[index]
+                return unseenFramesByBundle[record.bundleIdentifier, default: []].contains {
+                    WindowMatcher.isSameSpot(record.frame, $0)
+                }
+            }
+            order = order.filter(confirmed) + order.filter { !confirmed($0) }
+        }
+        var keptByIndex: [Int: WindowRecord] = [:]
+        for savedIndex in order {
+            let record = saved[savedIndex]
             if record.bundleIdentifier.isEmpty || record.bundleIdentifier == WindowMinderIdentity.bundleIdentifier {
                 continue
             }
@@ -496,8 +516,9 @@ public enum LayoutWindowMerge {
             }
             used.insert(adjusted.windowIndex)
             usedIndexesByBundle[bundle] = used
-            kept.append(adjusted)
+            keptByIndex[savedIndex] = adjusted
         }
+        kept = saved.indices.compactMap { keptByIndex[$0] }
         return LayoutWindowMergeResult(windows: captured + kept, keptWindowCount: kept.count)
     }
 }
@@ -519,6 +540,35 @@ public enum ServerWindowCensus {
 
     public static func unseenCount(serverCount: Int, capturedCount: Int) -> Int {
         max(0, serverCount - capturedCount)
+    }
+
+    /// Only captured windows that pass the same size filter are subtracted. A small
+    /// captured window was never part of `serverCount`, so subtracting it would
+    /// hide a window on another Space.
+    public static func unseenCount(serverCount: Int, captured: [WindowRecord]) -> Int {
+        let counted = captured.filter {
+            isPlausibleDocumentWindow(width: $0.frame.width, height: $0.frame.height, layer: 0)
+        }.count
+        return unseenCount(serverCount: serverCount, capturedCount: counted)
+    }
+
+    /// Server frames left after removing one for each captured window at the same
+    /// spot. All frames are in the same coordinate space. Empty when a captured
+    /// window cannot be found, because its own frame would then look unseen.
+    public static func unseenFrames(server: [WMRect], captured: [WindowRecord]) -> [WMRect] {
+        var remaining = server
+        for window in captured
+        where isPlausibleDocumentWindow(width: window.frame.width, height: window.frame.height, layer: 0) {
+            if let index = remaining.firstIndex(where: {
+                abs($0.x - window.frame.x) <= 2 && abs($0.y - window.frame.y) <= 2
+                    && abs($0.width - window.frame.width) <= 2 && abs($0.height - window.frame.height) <= 2
+            }) {
+                remaining.remove(at: index)
+            } else {
+                return []
+            }
+        }
+        return remaining
     }
 }
 
@@ -552,7 +602,8 @@ public enum LayoutOverwrite {
         captured: [WindowRecord],
         unreadBundleIdentifiers: Set<String> = [],
         runningBundleIdentifiers: Set<String>? = nil,
-        unseenWindowCountByBundle: [String: Int] = [:]
+        unseenWindowCountByBundle: [String: Int] = [:],
+        unseenFramesByBundle: [String: [WMRect]] = [:]
     ) -> PreparedStore {
         let existingWindows = existing ?? []
         if existingWindows.isEmpty {
@@ -573,7 +624,8 @@ public enum LayoutOverwrite {
             captured: readableCapture,
             runningBundleIdentifiers: runningBundleIdentifiers,
             unreadBundleIdentifiers: unreadBundleIdentifiers,
-            unseenWindowCountByBundle: unseenWindowCountByBundle
+            unseenWindowCountByBundle: unseenWindowCountByBundle,
+            unseenFramesByBundle: unseenFramesByBundle
         )
         let windows = merged.windows + unreadSaved
         let kept = merged.keptWindowCount + unreadSaved.count
