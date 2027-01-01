@@ -143,10 +143,10 @@ final class AuditJanuaryTests: XCTestCase {
             guard !hidden.isEmpty, !live.isEmpty else { continue }
             let merged = merge(saved, live, unseen: hidden.count, frames: hidden.map(\.frame))
             let titles = Set(merged.map(\.windowTitle))
-            if !live.contains(where: { $0.windowTitle == "New" }) {
-                for h in hidden { XCTAssertTrue(titles.contains(h.windowTitle)) }
+            for h in hidden where !live.contains(where: { near($0.frame, h.frame) }) {
+                XCTAssertTrue(titles.contains(h.windowTitle))
             }
-            XCTAssertEqual(merged.count, max(saved.count, live.count))
+            XCTAssertLessThanOrEqual(merged.count, live.count + hidden.count)
             XCTAssertLessThanOrEqual(merge(saved, live, unseen: hidden.count).count, max(saved.count, live.count))
         }
         XCTAssertGreaterThan(added, 0)
@@ -155,7 +155,12 @@ final class AuditJanuaryTests: XCTestCase {
     func testHiddenHelperAtTheSameSpotDoesNotDuplicate() {
         let saved = [w("Tab1", 0, x: 100)]
         XCTAssertEqual(merge(saved, [w("Tab2", 0, x: 100)], unseen: 1, frames: [saved[0].frame]).map(\.windowTitle), ["Tab2"])
-        XCTAssertEqual(merge(saved, [w("Tab2", 0, x: 900)], unseen: 1, frames: [saved[0].frame]).map(\.windowTitle), ["Tab2"])
+    }
+
+    func testNewWindowDoesNotEvictOtherSpaceWindow() {
+        let saved = [w("Here", 0, x: 100), w("Other", 1, x: 900)]
+        let merged = merge(saved, [w("New", 0, x: 500), w("Here", 1, x: 100)], unseen: 1, frames: [saved[1].frame])
+        XCTAssertEqual(merged.map(\.windowTitle), ["New", "Here", "Other"])
     }
 
     func testRepeatedCyclesDoNotGrowLayouts() {
@@ -164,6 +169,7 @@ final class AuditJanuaryTests: XCTestCase {
         var withHidden = withHelper + [hidden]
         var stored = withHidden
         var churn = withHelper
+        var apart = withHelper
         for cycle in 0..<40 {
             let renamed = w("Tab \(cycle)", 0, x: cycle % 3 == 0 ? 900 : 1300)
             let fixed = w("Inbox", 0, x: 100)
@@ -180,6 +186,8 @@ final class AuditJanuaryTests: XCTestCase {
             let busy = WindowBundleIndex.reindexing(cycle % 4 == 0 ? live + [w("Extra \(cycle)", 0, x: 2700)] : live)
             churn = merge(churn, busy, unseen: 1, frames: [w("", 0, x: 100).frame])
             XCTAssertLessThanOrEqual(churn.count, 3)
+            apart = merge(apart, busy, unseen: 1, frames: [w("", 0, x: 2700).frame])
+            XCTAssertLessThanOrEqual(apart.count, busy.count + 1)
         }
     }
 
@@ -245,6 +253,18 @@ final class AuditJanuaryTests: XCTestCase {
         see(alone, 70)
         XCTAssertEqual(held.protecting(alone, captured: alone).map(\.frame.x), [700])
         see([w("B", 0, x: 1500)], 80, drag: 79)
+        XCTAssertTrue(held.isEmpty)
+
+        // A tiling shortcut or menu command also releases, after a longer settle.
+        held.hold([saved[0]])
+        func tile(_ x: Double, _ now: Double) {
+            held.observe(captured: [w("A", 0, x: x)], running: [app], unread: [],
+                         evidence: .init(now: now, settle: 5, inputSettle: 15, lastUse: [app: now - 1]))
+        }
+        tile(300, 100)
+        tile(400, 108)
+        XCTAssertFalse(held.isEmpty)
+        tile(500, 120)
         XCTAssertTrue(held.isEmpty)
     }
 

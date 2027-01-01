@@ -332,7 +332,16 @@ enum AXWindowWork {
             )
         }
         let matches: [WindowMatch]
-        if settledForApp.isEmpty {
+        var changedSaved: [WindowRecord] = []
+        if let expectedLiveFrames {
+            matches = LateAppLaunchRestore.guardedMatches(
+                saved: savedForApp,
+                live: live.map(\.window.record),
+                expected: expectedLiveFrames,
+                ignoredBundleIdentifiers: ignoredBundleIdentifiers
+            )
+            changedSaved = savedForApp.filter { record in !matches.contains { $0.saved == record } }
+        } else if settledForApp.isEmpty {
             matches = WindowMatcher.match(
                 saved: savedForApp,
                 live: live.map(\.window),
@@ -369,16 +378,7 @@ enum AXWindowWork {
         // ended up somewhere else, stays pending so the next pass tries it again.
         var settled: [WindowRecord] = []
         var failedSaved: [WindowRecord] = []
-        var changedSaved: [WindowRecord] = []
         for match in matches {
-            if let expectedLiveFrames {
-                guard let expected = expectedLiveFrames[match.live.windowIndex],
-                      !LateAppLaunchRestore.userHasPlaced(firstSeen: expected, current: match.live.frame)
-                else {
-                    changedSaved.append(match.saved)
-                    continue
-                }
-            }
             guard let found = pool.firstIndex(where: { candidate in
                 candidate.window.record.bundleIdentifier == match.live.bundleIdentifier
                     && candidate.window.record.windowIndex == match.live.windowIndex

@@ -5,6 +5,30 @@ extension LateAppLaunchRestore {
     public static let watchDuration: TimeInterval = 30
     /// After a held window first appears, frame changes are the app settling.
     public static let holdSettleDuration: TimeInterval = 5
+    /// After this long, a frame change that follows any input in the app, such as
+    /// a tiling shortcut or a double-click on the title bar, counts as the user's.
+    public static let holdInputSettleDuration: TimeInterval = 15
+
+    /// Pairs for a guarded move. Only live windows at an expected frame take part,
+    /// so a window handled earlier is never moved again.
+    public static func guardedMatches(
+        saved: [WindowRecord],
+        live: [WindowRecord],
+        expected: [Int: WMRect],
+        ignoredBundleIdentifiers: Set<String> = []
+    ) -> [WindowMatch] {
+        let open = live.filter { window in
+            expected[window.windowIndex].map { !userHasPlaced(firstSeen: $0, current: window.frame) } ?? false
+        }
+        let direct = WindowMatcher.match(saved: saved, live: open, ignoredBundleIdentifiers: ignoredBundleIdentifiers)
+        if direct.count == saved.count || open.count != expected.count { return direct }
+        let ranked = saved.sorted { $0.windowIndex < $1.windowIndex }
+        return WindowMatcher.match(
+            saved: WindowBundleIndex.reindexing(ranked),
+            live: WindowBundleIndex.reindexing(open),
+            ignoredBundleIdentifiers: ignoredBundleIdentifiers
+        ).map { WindowMatch(saved: ranked[$0.saved.windowIndex], live: open[$0.live.windowIndex]) }
+    }
 
     /// True when the user may already be working in the app: it is frontmost and
     /// a key, click, or scroll arrived after `windowMayHaveAppeared`.
@@ -33,7 +57,7 @@ extension LateAppLaunchRestore {
 }
 
 /// Saved positions of windows that were never restored. Snapshots keep writing
-/// the saved frame until the user drags that window somewhere else. An app that
+/// the saved frame until the user moves that window somewhere else. An app that
 /// is still loading, timed out, closed, or moving its own windows keeps them.
 struct HeldPlacements {
     private struct Hold {
@@ -55,6 +79,9 @@ struct HeldPlacements {
         var settle: TimeInterval = LateAppLaunchRestore.holdSettleDuration
         /// When the user last dragged in each app while it was frontmost.
         var lastDrag: [String: TimeInterval] = [:]
+        var inputSettle: TimeInterval = LateAppLaunchRestore.holdInputSettleDuration
+        /// When the user last typed, clicked, or scrolled in each app.
+        var lastUse: [String: TimeInterval] = [:]
     }
 
     private var groups: [String: Group] = [:]
@@ -168,6 +195,7 @@ struct HeldPlacements {
             }
             let assigned = Self.assign(group, live: live)
             let dragged = evidence.lastDrag[bundle].map { $0 > group.observedAt } ?? false
+            let used = evidence.lastUse[bundle].map { $0 > group.observedAt } ?? false
             var kept: [Hold] = []
             for (index, var hold) in group.holds.enumerated() {
                 guard let window = assigned[index] else {
@@ -181,7 +209,8 @@ struct HeldPlacements {
                     continue
                 }
                 if !Self.same(baseline, window.frame) {
-                    if dragged, evidence.now - hold.seenAt >= evidence.settle {
+                    let age = evidence.now - hold.seenAt
+                    if (dragged && age >= evidence.settle) || (used && age >= evidence.inputSettle) {
                         group.released.append(window)
                         continue
                     }

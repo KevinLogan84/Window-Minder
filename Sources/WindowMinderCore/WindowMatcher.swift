@@ -142,6 +142,7 @@ public enum WindowMatcher {
                     savedWindows: savedWindows,
                     liveWindows: liveWindows,
                     unseenFrames: census.frames[bundleID] ?? [],
+                    allLive: liveIndexes.map { liveWindows[$0].frame },
                     fewerLive: liveIndexes.count < savedIndexes.count
                 )
                 for pair in pairs {
@@ -247,8 +248,8 @@ public enum WindowMatcher {
         return true
     }
 
-    /// Order: a live window alone at one saved frame; then surplus saved records
-    /// that sit where an unseen window is are set aside; then list
+    /// Order: a live window alone at one saved frame; then saved records that sit
+    /// where an unseen window is are set aside, one per unseen window; then list
     /// order; then whatever is left, so a live window is never added beside its
     /// own unclaimed record.
     private static func mergePairs(
@@ -257,6 +258,7 @@ public enum WindowMatcher {
         savedWindows: [WindowRecord],
         liveWindows: [WindowRecord],
         unseenFrames: [WMRect],
+        allLive: [WMRect],
         fewerLive: Bool
     ) -> [(saved: Int, live: Int)] {
         var openSaved = savedIndexes
@@ -270,7 +272,7 @@ public enum WindowMatcher {
         func near(_ saved: Int, _ live: Int) -> Bool {
             framesAreNear(savedWindows[saved].frame, liveWindows[live].frame)
         }
-        if fewerLive {
+        if fewerLive || !unseenFrames.isEmpty {
             for live in openLive {
                 let candidates = openSaved.filter { near($0, live) }
                 guard candidates.count == 1, let saved = candidates.first else { continue }
@@ -291,6 +293,9 @@ public enum WindowMatcher {
         var claims: [(saved: Int, unseen: Int, distance: Double)] = []
         for saved in openSaved {
             for (offset, frame) in unseenFrames.enumerated() where framesAreNear(savedWindows[saved].frame, frame) {
+                // A hidden window under a visible one is usually an inactive tab or
+                // helper. Reserving for it would duplicate the visible window.
+                if allLive.contains(where: { framesAreNear($0, frame) }) { continue }
                 claims.append((saved, offset, frameDistance(savedWindows[saved].frame, frame)))
             }
         }
@@ -300,11 +305,7 @@ public enum WindowMatcher {
             return lhs.unseen < rhs.unseen
         }
         var usedUnseen = Set<Int>()
-        // Only the surplus can be elsewhere. Reserving more would duplicate a
-        // window whose app keeps a hidden helper or tab at the same spot.
-        let surplus = openSaved.count - openLive.count
-        for claim in claims where reserved.count < surplus
-            && !reserved.contains(claim.saved) && !usedUnseen.contains(claim.unseen) {
+        for claim in claims where !reserved.contains(claim.saved) && !usedUnseen.contains(claim.unseen) {
             reserved.append(claim.saved)
             usedUnseen.insert(claim.unseen)
         }

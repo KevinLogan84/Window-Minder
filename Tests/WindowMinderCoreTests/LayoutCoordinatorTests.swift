@@ -97,17 +97,17 @@ private final class FakeDesk: LayoutAccessibility, LayoutDisplays, LayoutSystem 
         for target in targets where !timedOut.contains(target.bundleIdentifier) {
             let bundle = target.bundleIdentifier
             let live = WindowBundleIndex.reindexing(apps[bundle] ?? [])
-            let matches = LateWindowRetry.matchPending(
-                pending: saved.filter { $0.bundleIdentifier == bundle },
-                settled: settled.filter { $0.bundleIdentifier == bundle },
-                live: live.map { LiveWindow(record: $0) }
-            )
+            let mine = saved.filter { $0.bundleIdentifier == bundle }
+            let matches: [WindowMatch]
+            if let expected {
+                matches = LateAppLaunchRestore.guardedMatches(saved: mine, live: live, expected: expected)
+                changed += mine.filter { record in !matches.contains { $0.saved == record } }
+            } else {
+                matches = LateWindowRetry.matchPending(
+                    pending: mine, settled: settled.filter { $0.bundleIdentifier == bundle },
+                    live: live.map { LiveWindow(record: $0) })
+            }
             for match in matches {
-                if let expected {
-                    guard let frame = expected[match.live.windowIndex],
-                          !LateAppLaunchRestore.userHasPlaced(firstSeen: frame, current: match.live.frame)
-                    else { changed.append(match.saved); continue }
-                }
                 if failing.contains(bundle) {
                     // A missed move often leaves the window partway there.
                     apps[bundle]?[match.live.windowIndex].frame.x -= 150
@@ -321,6 +321,18 @@ final class LayoutCoordinatorTests: XCTestCase {
         desk.apps["slow"]?.append(window("slow", "Second", 1, x: 500))
         await eventually("second window") { desk.apps["slow"]?.last?.frame.x == 800 }
         XCTAssertEqual(desk.moves.filter { $0 == "slow" }.count, 2)
+    }
+
+    func testLaterSiblingNeverMovesARestoredWindowAgain() async {
+        prepare(); defer { finish() }
+        save([a], [window("one", "One"), window("slow", "Inbox", 0, x: 200), window("slow", "Docs", 1, x: 900)])
+        desk.apps = ["one": [window("one", "One", x: 900)]]
+        await startAndSettle()
+        desk.launch("slow", [window("slow", "Loading", x: 400)])
+        await eventually("first window") { desk.liveX("slow") == 200 }
+        desk.apps["slow"]?.insert(window("slow", "Start", x: 450), at: 0)
+        await eventually("second window") { desk.liveX("slow") == 900 }
+        XCTAssertEqual(desk.apps["slow"]?.last?.frame.x, 200)
     }
 
     func testWindowMovedDuringSettleIsNotMoved() async {

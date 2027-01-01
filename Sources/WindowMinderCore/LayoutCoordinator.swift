@@ -682,13 +682,31 @@ final class LayoutCoordinator {
             pendingRestoreSettled.append(contentsOf: done.filter { !pendingRestoreSettled.contains($0) })
             heldPlacements.hold(left + remaining, released: done)
         }
+        var handledFrames: [WMRect] = []
+        /// Live windows not handled in an earlier round, or nil when a handled
+        /// window can no longer be told apart from a new one.
+        func fresh(_ live: [WindowRecord]) -> [WindowRecord]? {
+            var open = live
+            for frame in handledFrames {
+                guard let found = open.firstIndex(where: {
+                    !LateAppLaunchRestore.userHasPlaced(firstSeen: frame, current: $0.frame)
+                }) else { return nil }
+                open.remove(at: found)
+            }
+            return open
+        }
         func newWindows(in live: [WindowRecord]) -> [WindowMatch] {
-            LateWindowRetry.matchPending(
-                pending: remaining,
-                settled: done + left,
-                live: live.map { LiveWindow(record: $0) },
-                ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers
-            )
+            guard let open = fresh(live) else { return [] }
+            let ignored = settings().ignoredBundleIdentifiers
+            guard !handledFrames.isEmpty else {
+                return WindowMatcher.match(saved: remaining, live: open, ignoredBundleIdentifiers: ignored)
+            }
+            // Later rounds compare order among the windows still unclaimed.
+            let ranked = remaining.sorted { $0.windowIndex < $1.windowIndex }
+            let rankedLive = WindowBundleIndex.reindexing(open)
+            return WindowMatcher.match(
+                saved: WindowBundleIndex.reindexing(ranked), live: rankedLive, ignoredBundleIdentifiers: ignored
+            ).map { WindowMatch(saved: ranked[$0.saved.windowIndex], live: open[$0.live.windowIndex]) }
         }
         /// Reads this app's windows. Nil when the watch is over.
         func look() async -> Look? {
@@ -717,6 +735,7 @@ final class LayoutCoordinator {
             while true {
                 let checkedAt = monotonicNow()
                 guard let seen = await look() else { return finish(final: false) }
+                if !seen.report.windows.isEmpty, fresh(seen.report.windows) == nil { return finish(final: true) }
                 if !newWindows(in: seen.report.windows).isEmpty {
                     first = seen.report.windows
                     do { try await sleep(timing.launchSettle) } catch { return }
@@ -741,14 +760,13 @@ final class LayoutCoordinator {
             let live = later.report.windows
             var movable: [WindowRecord] = []
             var expected: [Int: WMRect] = [:]
-            var appeared: [WindowRecord] = []
             for match in newWindows(in: live) {
                 guard let earlier = LateAppLaunchRestore.earlierRead(of: match.live, in: first, now: live) else {
-                    appeared.append(match.saved)
                     continue
                 }
                 remaining.removeAll { $0 == match.saved }
                 if LateAppLaunchRestore.userHasPlaced(firstSeen: earlier.frame, current: match.live.frame) {
+                    handledFrames.append(match.live.frame)
                     // Without input this is the app placing itself.
                     if let used = lastUse[bundle], used > started {
                         done.append(match.saved)
@@ -774,7 +792,7 @@ final class LayoutCoordinator {
                 let report = await work.restore(
                     targets: later.targets,
                     saved: movable,
-                    alreadySettled: done + left + appeared,
+                    alreadySettled: [],
                     ignoredBundleIdentifiers: settings().ignoredBundleIdentifiers,
                     primaryHeight: later.height,
                     expectedLiveFrames: expected
@@ -784,6 +802,7 @@ final class LayoutCoordinator {
                 let restored = report.summary.restored
                 done += report.matchedSaved
                 left += movable.filter { !report.matchedSaved.contains($0) }
+                handledFrames += report.matchedSaved.map(\.frame)
                 pendingRestoreSettled.append(contentsOf: report.matchedSaved)
                 pendingRestoreWindows.removeAll { report.matchedSaved.contains($0) }
                 if restored > 0 {
@@ -793,7 +812,8 @@ final class LayoutCoordinator {
                     onStatus("Restored \(restored) more \(restored == 1 ? "window" : "windows") as \(restored == 1 ? "it" : "they") opened.")
                 }
             }
-            guard canKeepWatching() else { break }
+            // After a missed move the handled windows cannot be told apart reliably.
+            guard canKeepWatching(), handledFrames.count == done.count + left.count else { break }
             quietSince = monotonicNow()
             if !remaining.isEmpty {
                 do { try await sleep(timing.launchPoll) } catch { return }
@@ -844,7 +864,9 @@ final class LayoutCoordinator {
                 captured: report.windows,
                 running: running,
                 unread: report.timedOutBundleIdentifiers,
-                evidence: HeldPlacements.Evidence(now: monotonicNow(), settle: timing.holdSettle, lastDrag: lastDrag)
+                evidence: HeldPlacements.Evidence(
+                    now: monotonicNow(), settle: timing.holdSettle, lastDrag: lastDrag, lastUse: lastUse
+                )
             )
             result = heldPlacements.protecting(result, captured: report.windows)
         }
