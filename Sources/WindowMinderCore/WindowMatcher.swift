@@ -272,6 +272,18 @@ public enum WindowMatcher {
         func near(_ saved: Int, _ live: Int) -> Bool {
             framesAreNear(savedWindows[saved].frame, liveWindows[live].frame)
         }
+        if !unseenFrames.isEmpty {
+            // Cascaded windows overlap, so an exact spot is claimed before a near one.
+            for live in openLive {
+                let frame = liveWindows[live].frame
+                let exact = openSaved.filter { !LateAppLaunchRestore.userHasPlaced(firstSeen: savedWindows[$0].frame, current: frame) }
+                guard exact.count == 1, let saved = exact.first,
+                      openLive.filter({ !LateAppLaunchRestore.userHasPlaced(firstSeen: frame, current: liveWindows[$0].frame) }).count == 1,
+                      !unseenFrames.contains(where: { !LateAppLaunchRestore.userHasPlaced(firstSeen: $0, current: frame) })
+                else { continue }
+                take(saved, live)
+            }
+        }
         if fewerLive || !unseenFrames.isEmpty {
             for live in openLive {
                 let candidates = openSaved.filter { near($0, live) }
@@ -291,12 +303,15 @@ public enum WindowMatcher {
         }
         var reserved: [Int] = []
         var claims: [(saved: Int, unseen: Int, distance: Double)] = []
+        // A hidden window under a visible one is often an inactive tab or helper.
+        // It may claim only surplus records, or it would duplicate the visible window.
+        let overlapping = Set(unseenFrames.indices.filter { offset in
+            allLive.contains { framesAreNear($0, unseenFrames[offset]) }
+        })
         for saved in openSaved {
             for (offset, frame) in unseenFrames.enumerated() where framesAreNear(savedWindows[saved].frame, frame) {
-                // A hidden window under a visible one is usually an inactive tab or
-                // helper. Reserving for it would duplicate the visible window.
-                if allLive.contains(where: { framesAreNear($0, frame) }) { continue }
-                claims.append((saved, offset, frameDistance(savedWindows[saved].frame, frame)))
+                let sizeGap = abs(savedWindows[saved].frame.width - frame.width) + abs(savedWindows[saved].frame.height - frame.height)
+                claims.append((saved, offset, frameDistance(savedWindows[saved].frame, frame) + sizeGap * sizeGap))
             }
         }
         claims.sort { lhs, rhs in
@@ -305,7 +320,9 @@ public enum WindowMatcher {
             return lhs.unseen < rhs.unseen
         }
         var usedUnseen = Set<Int>()
+        let surplus = max(0, openSaved.count - openLive.count)
         for claim in claims where !reserved.contains(claim.saved) && !usedUnseen.contains(claim.unseen) {
+            if overlapping.contains(claim.unseen), reserved.count >= surplus { continue }
             reserved.append(claim.saved)
             usedUnseen.insert(claim.unseen)
         }

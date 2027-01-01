@@ -118,7 +118,8 @@ final class AuditJanuaryTests: XCTestCase {
         var added = 0
         for _ in 0..<3000 {
             let count = 1 + random.next(5)
-            let saved = (0..<count).map { w("S\($0)", $0, x: Double($0 * 700)) }
+            let spacing = random.next(4) == 0 ? 20.0 : 700.0
+            let saved = (0..<count).map { w("S\($0)", $0, x: Double($0) * spacing) }
             let moved = random.next(2) == 0
             var live: [WindowRecord] = [], hidden: [WindowRecord] = []
             for s in saved {
@@ -143,7 +144,8 @@ final class AuditJanuaryTests: XCTestCase {
             guard !hidden.isEmpty, !live.isEmpty else { continue }
             let merged = merge(saved, live, unseen: hidden.count, frames: hidden.map(\.frame))
             let titles = Set(merged.map(\.windowTitle))
-            for h in hidden where !live.contains(where: { near($0.frame, h.frame) }) {
+            let hasNew = live.contains { $0.windowTitle == "New" }
+            for h in hidden where !hasNew || !live.contains(where: { near($0.frame, h.frame) }) {
                 XCTAssertTrue(titles.contains(h.windowTitle))
             }
             XCTAssertLessThanOrEqual(merged.count, live.count + hidden.count)
